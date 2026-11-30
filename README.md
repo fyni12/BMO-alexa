@@ -22,14 +22,16 @@ luego para activar el venv
 - pydantic: para validacion de datos (un poco opcional)
 
 # Ejecucion
+## local
 para ejecutar la aplicacion
 
 ```
 python -m src.main --host 0.0.0.0 --port 8000
 ```
 
+## docker
 
-en caso de querer ejecutar su contenedor haremos
+en caso de querer ejecutar su contenedor 
 
 ```
 docker compose up -d --build

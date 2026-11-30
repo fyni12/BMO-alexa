@@ -26,8 +26,14 @@ async def transcribe_audio(file: UploadFile = File(...)):
         "text": text
     }
 
+@app.get("/test")
+async def test():
+    print("se ha llamado a esta funcion de test")
+    return {"Status":"Ok"}
+
 
 if __name__ == "__main__":
+    print("Starting server...")
     parser = argparse.ArgumentParser(description="Iniciar servidor FastAPI")
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Dirección IP del host")
     parser.add_argument("--port", type=int, default=8000, help="Puerto de escucha")
