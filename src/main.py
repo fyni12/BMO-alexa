@@ -2,7 +2,7 @@ import argparse
 from fastapi import FastAPI
 import uvicorn
 import os
-import src.services as procesar_alarma
+from src.services import procesar_alarma
 from pydantic import BaseModel
 from contextlib import asynccontextmanager
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -13,7 +13,7 @@ from beanie import init_beanie
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 1. Al arrancar el servidor: conecta con MongoDB
-    mongo_url = os.getenv("MONGO_URL", "mongodb://bmo-mongo:27017")
+    mongo_url = os.getenv("MONGO_URL", "mongodb://mongo:27017")
     db_name = os.getenv("DB_NAME", "bmo_db")
 
     client = AsyncIOMotorClient(mongo_url)
@@ -29,10 +29,19 @@ async def lifespan(app: FastAPI):
     client.close()
     
 
-app = FastAPI()
+app = FastAPI(title="Servidor BMO", lifespan=lifespan)
 
 class AlarmaRequest(BaseModel):
     texto: str
+
+class crearAlarmaDirecta(BaseModel):
+    hora: str
+    etiqueta: str
+
+
+@app.get("/")
+def root():
+    return {"message": "Servidor BMO activo.", "docs": "/docs"}
 
 @app.get("/health")
 def health_status():
@@ -41,6 +50,26 @@ def health_status():
 @app.post("/alarma")
 async def ejecutar_alarma(peticion: AlarmaRequest):
     return await procesar_alarma(peticion.texto)
+
+@app.get("/alarmas")
+async def obtener_alarmas():
+    return await Alarma.find_all().to_list()
+
+@app.post("/alarmas")
+async def crear_alarma_manual(datos: crearAlarmaDirecta):
+    nueva = Alarma(hora = datos.hora, etiqueta = datos.etiqueta)
+    await nueva.insert()
+    return nueva
+
+@app.delete("/alarmas/{hora}")
+async def borrar_alarma_manual(hora: str):
+    alarma = await Alarma.find_one(Alarma.hora == hora)
+    if alarma:
+        await alarma.delete()
+        return {"message": f"Alarma a las {hora} eliminada."}
+    else:
+        return {"message": f"No se encontró ninguna alarma a las {hora}."}  
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Iniciar servidor FastAPI")
