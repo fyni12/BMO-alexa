@@ -1,10 +1,13 @@
 import os
 import argparse
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, WebSocket, WebSocketDisconnect
 from motor.motor_asyncio import AsyncIOMotorClient
 from beanie import init_beanie
 import uvicorn
+import io
+import wave
+
 
 from src.transcriber import AudioTranscriber, AudioProcessingError
 from src.services import procesar_alarma
@@ -29,40 +32,100 @@ transcriber = AudioTranscriber(model_path="/app/model")
 def health_status():
     return {"Status": "Ok"}
 
+async def procesar_audio_bytes(audio_bytes: bytes) -> dict:
+    """Flujo compartido: Vosk (STT) -> DeepSeek + MongoDB."""
+    text = transcriber.transcribe(audio_bytes)
+
+    if not text or not text.strip():
+        return {
+            "text": "",
+            "accion": "silencio",
+            "mensaje": "",
+        }
+
+    resultado = await procesar_alarma(text)
+    return {
+        "text": text,
+        **resultado,
+    }
+
 
 @app.post("/transcribe")
 async def transcribe_audio(file: UploadFile = File(...)):
     audio_bytes = await file.read()
 
     try:
-        text = transcriber.transcribe(audio_bytes)
+        resultado = await procesar_audio_bytes(audio_bytes)
     except AudioProcessingError as e:
         raise HTTPException(status_code=400, detail=str(e))
-
-    if not text or not text.strip():
-        return {
-            "filename": file.filename,
-            "text": "",
-            "accion": "silencio",
-            "mensaje": "",
-        }
-
-    try:
-        resultado = await procesar_alarma(text)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error procesando la petición: {str(e)}")
 
     return {
         "filename": file.filename,
-        "text": text,
         **resultado,
     }
+    
+    
+def pcm_a_wav_bytes(
+    pcm_data: bytes,
+    sample_rate: int = 16000,
+    channels: int = 1,
+    sample_width: int = 2,
+) -> bytes:
+    """Convierte audio crudo PCM (de la ESP32) a un archivo WAV válido en RAM."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sample_width)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_data)
+    return buffer.getvalue()
 
 
+@app.websocket("/ws/audio")
+async def websocket_audio(websocket: WebSocket):
+    await websocket.accept()
+    audio_buffer = bytearray()
+
+    try:
+        while True:
+            mensaje = await websocket.receive()
+
+            if "bytes" in mensaje and mensaje["bytes"] is not None:
+                audio_buffer.extend(mensaje["bytes"])
+
+            elif "text" in mensaje and mensaje["text"] is not None:
+                comando = mensaje["text"].strip()
+
+                if comando == "FIN":
+                    if not audio_buffer:
+                        await websocket.send_json({"accion": "error", "mensaje": "Buffer vacío"})
+                        continue
+
+                    wav_bytes = pcm_a_wav_bytes(bytes(audio_buffer))
+                    audio_buffer.clear()
+
+                    try:
+                        resultado = await procesar_audio_bytes(wav_bytes)
+                        await websocket.send_json(resultado)
+                    except AudioProcessingError as e:
+                        await websocket.send_json({"accion": "error", "mensaje": str(e)})
+                    except Exception as e:
+                        await websocket.send_json({"accion": "error", "mensaje": f"Error interno: {str(e)}"})
+
+                elif comando == "CANCELAR":
+                    audio_buffer.clear()
+
+    except WebSocketDisconnect:
+        print("Cliente ESP32 desconectado del WebSocket.")
+        
+        
 @app.get("/test")
 async def test():
     print("se ha llamado a esta funcion de test")
     return {"Status": "Ok"}
+
 
 
 if __name__ == "__main__":
