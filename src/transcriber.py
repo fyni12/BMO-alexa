@@ -1,3 +1,5 @@
+import io
+import wave
 import json
 import subprocess
 from vosk import Model, KaldiRecognizer, SetLogLevel
@@ -15,22 +17,39 @@ class AudioTranscriber:
         self.model = Model(model_path)
 
     def _convert_to_pcm(self, audio_bytes: bytes) -> bytes:
-        """Convierte cualquier formato de audio (mp3, m4a, ogg, webm, wav) a PCM 16kHz mono."""
-        process = subprocess.Popen(
-            [
-                "ffmpeg",
-                "-loglevel", "quiet",
-                "-i", "pipe:0",
-                "-ar", str(self.sample_rate),
-                "-ac", "1",
-                "-f", "s16le",
-                "pipe:1",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        pcm_data, _ = process.communicate(input=audio_bytes)
+        """Extrae PCM directamente si ya es WAV 16kHz mono, o usa ffmpeg para otros formatos."""
+        # Fast-path nativo sin ffmpeg para archivos WAV 16kHz 16-bit mono
+        if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+            try:
+                with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                    if (
+                        wf.getnchannels() == 1
+                        and wf.getsampwidth() == 2
+                        and wf.getframerate() == self.sample_rate
+                    ):
+                        return wf.readframes(wf.getnframes())
+            except wave.Error:
+                pass
+
+        # Fallback con ffmpeg para mp3, m4a, ogg, webm, etc.
+        try:
+            process = subprocess.Popen(
+                [
+                    "ffmpeg",
+                    "-loglevel", "quiet",
+                    "-i", "pipe:0",
+                    "-ar", str(self.sample_rate),
+                    "-ac", "1",
+                    "-f", "s16le",
+                    "pipe:1",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            pcm_data, _ = process.communicate(input=audio_bytes)
+        except FileNotFoundError:
+            raise AudioProcessingError("ffmpeg no está instalado y el audio no es WAV 16kHz mono.")
 
         if process.returncode != 0 or not pcm_data:
             raise AudioProcessingError("No se pudo procesar el formato de audio recibido.")
