@@ -12,6 +12,7 @@ import wave
 from src.transcriber import AudioTranscriber, AudioProcessingError
 from src.services import procesar_alarma
 from src.models import Alarma
+from src.tts import texto_a_audio_bytes
 
 
 @asynccontextmanager
@@ -31,6 +32,7 @@ transcriber = AudioTranscriber(model_path="/app/model")
 @app.get("/health")
 def health_status():
     return {"Status": "Ok"}
+
 
 async def procesar_audio_bytes(audio_bytes: bytes) -> dict:
     """Flujo compartido: Vosk (STT) -> DeepSeek + MongoDB."""
@@ -65,8 +67,8 @@ async def transcribe_audio(file: UploadFile = File(...)):
         "filename": file.filename,
         **resultado,
     }
-    
-    
+
+
 def pcm_a_wav_bytes(
     pcm_data: bytes,
     sample_rate: int = 16000,
@@ -109,6 +111,14 @@ async def websocket_audio(websocket: WebSocket):
                     try:
                         resultado = await procesar_audio_bytes(wav_bytes)
                         await websocket.send_json(resultado)
+
+                        # Si hay frase de respuesta (y no fue silencio), generamos y enviamos la voz
+                        mensaje_voz = resultado.get("mensaje")
+                        if mensaje_voz:
+                            audio_tts = await texto_a_audio_bytes(mensaje_voz)
+                            if audio_tts:
+                                await websocket.send_bytes(audio_tts)
+
                     except AudioProcessingError as e:
                         await websocket.send_json({"accion": "error", "mensaje": str(e)})
                     except Exception as e:
@@ -119,13 +129,12 @@ async def websocket_audio(websocket: WebSocket):
 
     except WebSocketDisconnect:
         print("Cliente ESP32 desconectado del WebSocket.")
-        
-        
+
+
 @app.get("/test")
 async def test():
     print("se ha llamado a esta funcion de test")
     return {"Status": "Ok"}
-
 
 
 if __name__ == "__main__":

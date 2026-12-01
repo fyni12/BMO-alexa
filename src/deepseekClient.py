@@ -30,7 +30,7 @@ async def consultar_deepseek(texto_usuario: str) -> dict:
         ],
         tools=ALARMAS_TOOLS,
         tool_choice="auto",
-        max_tokens=50,
+        max_tokens=125,
     )
 
     mensaje = response.choices[0].message
