@@ -1,9 +1,27 @@
+import os
 import argparse
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
+from beanie import init_beanie
 import uvicorn
-from src.transcriber import AudioTranscriber, AudioProcessingError
 
-app = FastAPI()
+from src.transcriber import AudioTranscriber, AudioProcessingError
+from src.services import procesar_alarma
+from src.models import Alarma
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    mongo_uri = os.getenv("MONGO_URI", "mongodb://mongo:27017/bmo_db")
+    client = AsyncIOMotorClient(mongo_uri)
+    await init_beanie(database=client.get_default_database(), document_models=[Alarma])
+    print("Conectado a MongoDB y Beanie inicializado")
+    yield
+    client.close()
+
+
+app = FastAPI(lifespan=lifespan)
 transcriber = AudioTranscriber(model_path="/app/model")
 
 
@@ -21,15 +39,30 @@ async def transcribe_audio(file: UploadFile = File(...)):
     except AudioProcessingError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    if not text or not text.strip():
+        return {
+            "filename": file.filename,
+            "text": "",
+            "accion": "silencio",
+            "mensaje": "",
+        }
+
+    try:
+        resultado = await procesar_alarma(text)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error procesando la petición: {str(e)}")
+
     return {
         "filename": file.filename,
-        "text": text
+        "text": text,
+        **resultado,
     }
+
 
 @app.get("/test")
 async def test():
     print("se ha llamado a esta funcion de test")
-    return {"Status":"Ok"}
+    return {"Status": "Ok"}
 
 
 if __name__ == "__main__":
