@@ -21,13 +21,16 @@ async def consultar_deepseek(texto_usuario: str) -> dict:
                 "content": (
                     "Eres BMO, un asistente de voz empotrado. "
                     f"Hora actual: {ahora}. "
-                    "Responde de forma breve y natural."
+                    "REGLAS ESTRICTAS: Responde SIEMPRE en menos de 50 palabras, de"
+                    " forma natural y directa. Nunca uses Markdown, asteriscos,"
+                    " listas ni emojis, ya que tu texto se leerá en voz alta."
                 ),
             },
             {"role": "user", "content": texto_usuario},
         ],
         tools=ALARMAS_TOOLS,
         tool_choice="auto",
+        max_tokens=50,
     )
 
     mensaje = response.choices[0].message
