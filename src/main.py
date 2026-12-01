@@ -1,82 +1,43 @@
 import argparse
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile, File, HTTPException
 import uvicorn
-import os
-from src.services import procesar_alarma
-from pydantic import BaseModel
-from contextlib import asynccontextmanager
-from motor.motor_asyncio import AsyncIOMotorClient
-from src.models import Alarma
-from beanie import init_beanie
+from src.transcriber import AudioTranscriber, AudioProcessingError
 
+app = FastAPI()
+transcriber = AudioTranscriber(model_path="/app/model")
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # 1. Al arrancar el servidor: conecta con MongoDB
-    mongo_url = os.getenv("MONGO_URL", "mongodb://mongo:27017")
-    db_name = os.getenv("DB_NAME", "bmo_db")
-
-    client = AsyncIOMotorClient(mongo_url)
-    await init_beanie(
-        database=client[db_name],
-        document_models=[Alarma],
-    )
-    print("Conectado a MongoDB y Beanie inicializado")
-
-    yield  # Aquí el servidor ya está escuchando peticiones
-
-    # 2. Al apagar el servidor: cierra la conexión
-    client.close()
-    
-
-app = FastAPI(title="Servidor BMO", lifespan=lifespan)
-
-class AlarmaRequest(BaseModel):
-    texto: str
-
-class crearAlarmaDirecta(BaseModel):
-    hora: str
-    etiqueta: str
-
-
-@app.get("/")
-def root():
-    return {"message": "Servidor BMO activo.", "docs": "/docs"}
 
 @app.get("/health")
 def health_status():
     return {"Status": "Ok"}
 
-@app.post("/alarma")
-async def ejecutar_alarma(peticion: AlarmaRequest):
-    return await procesar_alarma(peticion.texto)
 
-@app.get("/alarmas")
-async def obtener_alarmas():
-    return await Alarma.find_all().to_list()
+@app.post("/transcribe")
+async def transcribe_audio(file: UploadFile = File(...)):
+    audio_bytes = await file.read()
 
-@app.post("/alarmas")
-async def crear_alarma_manual(datos: crearAlarmaDirecta):
-    nueva = Alarma(hora = datos.hora, etiqueta = datos.etiqueta)
-    await nueva.insert()
-    return nueva
+    try:
+        text = transcriber.transcribe(audio_bytes)
+    except AudioProcessingError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
-@app.delete("/alarmas/{hora}")
-async def borrar_alarma_manual(hora: str):
-    alarma = await Alarma.find_one(Alarma.hora == hora)
-    if alarma:
-        await alarma.delete()
-        return {"message": f"Alarma a las {hora} eliminada."}
-    else:
-        return {"message": f"No se encontró ninguna alarma a las {hora}."}  
+    return {
+        "filename": file.filename,
+        "text": text
+    }
+
+@app.get("/test")
+async def test():
+    print("se ha llamado a esta funcion de test")
+    return {"Status":"Ok"}
 
 
 if __name__ == "__main__":
+    print("Starting server...")
     parser = argparse.ArgumentParser(description="Iniciar servidor FastAPI")
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Dirección IP del host (ej. 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8000, help="Puerto de escucha (ej. 8000)")
-    parser.add_argument("--reload", action="store_true", help="Activar recarga automática en desarrollo")
+    parser.add_argument("--host", type=str, default="0.0.0.0", help="Dirección IP del host")
+    parser.add_argument("--port", type=int, default=8000, help="Puerto de escucha")
+    parser.add_argument("--reload", action="store_true", help="Activar recarga automática")
 
     args = parser.parse_args()
-
     uvicorn.run("src.main:app", host=args.host, port=args.port, reload=args.reload)

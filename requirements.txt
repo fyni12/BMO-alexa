@@ -6,3 +6,5 @@ pydantic-settings>=2.2.0
 beanie>=1.26.0
 openai>=1.50.0
 motor==3.6.0
+vosk==0.3.45
+python-multipart==0.0.33
