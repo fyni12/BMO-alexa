@@ -116,12 +116,16 @@ async def websocket_audio(websocket: WebSocket):
                         resultado = await procesar_audio_bytes(wav_bytes)
                         await websocket.send_json(resultado)
 
-                        # Si hay frase de respuesta (y no fue silencio), generamos y enviamos la voz
+                        # Si hay frase de respuesta (y no fue silencio), generamos y enviamos la voz en chunks
                         mensaje_voz = resultado.get("mensaje")
                         if mensaje_voz:
                             audio_tts = await texto_a_audio_bytes(mensaje_voz)
                             if audio_tts:
-                                await websocket.send_bytes(audio_tts)
+                                pcm_tts = audio_tts[44:] if audio_tts.startswith(b"RIFF") else audio_tts
+                                chunk_size = 4096
+                                for i in range(0, len(pcm_tts), chunk_size):
+                                    await websocket.send_bytes(pcm_tts[i:i + chunk_size])
+                                await websocket.send_text("FIN_AUDIO")
 
                     except AudioProcessingError as e:
                         await websocket.send_json({"accion": "error", "mensaje": str(e)})
