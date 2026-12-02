@@ -94,6 +94,10 @@ async def websocket_audio(websocket: WebSocket):
         while True:
             mensaje = await websocket.receive()
 
+            if mensaje.get("type") == "websocket.disconnect":
+                print("Cliente ESP32 desconectado limpiamente.")
+                break
+
             if "bytes" in mensaje and mensaje["bytes"] is not None:
                 audio_buffer.extend(mensaje["bytes"])
 
