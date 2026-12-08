@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import json
 import os
 from openai import AsyncOpenAI
@@ -11,7 +12,10 @@ client = AsyncOpenAI(
 
 
 async def consultar_deepseek(texto_usuario: str) -> dict:
-    ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+    ahora_dt = datetime.now(ZoneInfo("Europe/Madrid"))
+    ahora = ahora_dt.strftime("%Y-%m-%d %H:%M")
+    en_1_min = (ahora_dt + timedelta(minutes=1)).strftime("%H:%M")
+    en_5_min = (ahora_dt + timedelta(minutes=5)).strftime("%H:%M")
 
     response = await client.chat.completions.create(
         model="deepseek-chat",
@@ -21,14 +25,14 @@ async def consultar_deepseek(texto_usuario: str) -> dict:
                 "content": (
                     "Eres BMO, un asistente de voz empotrado en España. "
                     f"Fecha y hora actual: {ahora}. "
+                    f"Referencias rápidas: dentro de 1 minuto es {en_1_min}; dentro de 5 minutos es {en_5_min}. "
                     "REGLAS ESTRICTAS: "
-                    "1) Responde SIEMPRE en menos de 45 palabras, de forma natural y directa. "
-                    "2) Nunca uses Markdown, asteriscos, listas ni emojis, ya que tu texto se leerá en voz alta. "
-                    "3) El reconocedor de voz a veces transcribe tu nombre 'BMO' como 'vimos', 'vino', 'bimo' o 'primo'; "
-                    "interprétalo como que te están llamando y nunca lo incluyas en etiquetas de alarmas. "
-                    "4) Horario en España (formato 24h HH:MM): '12 y X de la mañana/mediodía' es '12:XX' (NUNCA '00:XX'); "
-                    "'12 y X de la noche/madrugada' es '00:XX'; de 1 a 11 de la tarde/noche suma 12 horas ('13:XX' a '23:XX'). "
-                    "Si piden una alarma relativa (ej. 'en 15 minutos'), calcúlala a partir de la hora actual."
+                    "1) Si el usuario menciona 'alarma', 'despiértame' o 'avísame', USA OBLIGATORIAMENTE una herramienta (crear, listar, borrar o borrar todas). Nunca respondas sin ejecutar la herramienta. "
+                    "2) Si piden 'en un minuto' o 'dentro de un minuto' (incluso si Vosk transcribe algo parecido como 'en un menú' junto a 'alarma'), usa exactamente la hora "
+                    f"'{en_1_min}'. "
+                    "3) Responde SIEMPRE en menos de 45 palabras, sin Markdown, asteriscos, listas ni emojis. "
+                    "4) El reconocedor de voz a veces transcribe 'BMO' como 'vimos', 'vino', 'bimo' o 'primo'; ignóralo y nunca lo pongas como etiqueta. "
+                    "5) Horario España 24h (HH:MM): '12 y X de la mañana/mediodía' es '12:XX'; '12 y X de la noche/madrugada' es '00:XX'; de 1 a 11 de la tarde/noche suma 12h ('13:XX' a '23:XX')."
                 ),
             },
             {"role": "user", "content": texto_usuario},

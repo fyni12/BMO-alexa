@@ -10,6 +10,7 @@ services:
       - .env
     environment:
       - MONGO_URI=mongodb://mongo:27017/bmo_db
+      - TZ=Europe/Madrid
     depends_on:
       - mongo
     restart: unless-stopped

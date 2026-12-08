@@ -3,15 +3,15 @@ import subprocess
 import edge_tts
 
 # Parámetros para la configuración de la voz de BMO
-VOZ_BMO = "es-ES-ElviraNeural"  # estilo de la voz
-PITCH_BMO = "+18Hz"             # tono
-RATE_BMO = "+5%"                # velocidad
+VOZ_BMO = "es-ES-ElviraNeural"
+PITCH_BMO = "+18Hz"
+RATE_BMO = "+5%"
 
 
 async def texto_a_audio_bytes(texto: str) -> bytes:
     """
     Convierte una frase de texto en bytes de audio WAV (PCM 16-bit mono 24kHz)
-    en memoria RAM usando Edge-TTS + ffmpeg, listo para el I2S de la ESP32.
+    ecualizado y comprimido para altavoces pequeños con ffmpeg.
     """
     if not texto or not texto.strip():
         return b""
@@ -32,10 +32,87 @@ async def texto_a_audio_bytes(texto: str) -> bytes:
     if not mp3_bytes:
         return b""
 
-    # Convertimos de MP3 a WAV (PCM 16-bit, 1 canal, 24000 Hz) en memoria
+    # Cadena de audio: filtro paso alto + compresor vocal + realce de claridad + limitador
+    filtros_audio = (
+        "highpass=f=180,"
+        "acompressor=threshold=-18dB:ratio=3:attack=10:release=100:makeup=4dB,"
+        "equalizer=f=3000:t=q:w=1.5:g=4,"
+        "alimiter=limit=0.95"
+    )
+
     proceso = subprocess.run(
-        ["ffmpeg", "-i", "pipe:0", "-ar", "24000", "-ac", "1", "-f", "wav", "pipe:1"],
+        [
+            "ffmpeg",
+            "-i", "pipe:0",
+            "-af", filtros_audio,
+            "-ar", "24000",
+            "-ac", "1",
+            "-f", "wav",
+            "pipe:1",
+        ],
         input=mp3_bytes,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=True,
+    )
+    return proceso.stdout
+
+
+def generar_tono_alarma_pcm() -> bytes:
+    """Genera el estribillo completo de Jingle Bells estilo chiptune BMO (24kHz mono, ~8s)."""
+    # Do5=523.25, Re5=587.33, Mi5=659.25, Fa5=698.46, Sol5=783.99
+    notas = [
+        # Parte 1: Mi-Mi-Mi, Mi-Mi-Mi, Mi-Sol-Do-Re-Mi
+        (659.25, 0.00, 0.22),
+        (659.25, 0.25, 0.47),
+        (659.25, 0.50, 0.90),
+        (659.25, 1.00, 1.22),
+        (659.25, 1.25, 1.47),
+        (659.25, 1.50, 1.90),
+        (659.25, 2.00, 2.22),
+        (783.99, 2.25, 2.47),
+        (523.25, 2.50, 2.82),
+        (587.33, 2.85, 3.05),
+        (659.25, 3.10, 3.85),
+
+        # Parte 2: Fa-Fa-Fa-Fa, Fa-Mi-Mi-Mi, Mi-Re-Re-Mi-Re-Sol
+        (698.46, 4.00, 4.22),
+        (698.46, 4.25, 4.47),
+        (698.46, 4.50, 4.75),
+        (698.46, 4.78, 4.98),
+        (698.46, 5.00, 5.22),
+        (659.25, 5.25, 5.47),
+        (659.25, 5.50, 5.75),
+        (659.25, 5.78, 5.98),
+        (659.25, 6.00, 6.22),
+        (587.33, 6.25, 6.47),
+        (587.33, 6.50, 6.72),
+        (659.25, 6.75, 6.97),
+        (587.33, 7.00, 7.40),
+        (783.99, 7.45, 7.95),
+    ]
+
+    terminos = []
+    for freq, inicio, fin in notas:
+        # Envolvente exponencial suave para que cada nota suene a campanilla retro sin "clics"
+        env = f"exp(-3.5*(t-{inicio}))*between(t,{inicio},{fin})"
+        terminos.append(
+            f"(0.28*sin(2*PI*{freq}*t)+0.09*sin(4*PI*{freq}*t))*{env}"
+        )
+
+    expr = "+".join(terminos)
+    filtro_melodia = f"aevalsrc='{expr}':d=8.1:s=24000"
+
+    proceso = subprocess.run(
+        [
+            "ffmpeg",
+            "-f", "lavfi",
+            "-i", filtro_melodia,
+            "-ac", "1",
+            "-ar", "24000",
+            "-f", "s16le",
+            "pipe:1",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         check=True,

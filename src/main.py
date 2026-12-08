@@ -1,5 +1,8 @@
 import os
 import argparse
+import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException, WebSocket, WebSocketDisconnect
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -8,11 +11,62 @@ import uvicorn
 import io
 import wave
 
-
 from src.transcriber import AudioTranscriber, AudioProcessingError
 from src.services import procesar_alarma
 from src.models import Alarma
-from src.tts import texto_a_audio_bytes
+from src.tts import texto_a_audio_bytes, generar_tono_alarma_pcm
+
+esp32_websocket: WebSocket | None = None
+
+
+async def enviar_audio_a_esp32(ws: WebSocket, pcm_bytes: bytes):
+    """Envía audio PCM crudo (24kHz 16-bit mono) en bloques de 4KB a la ESP32."""
+    chunk_size = 4096
+    for i in range(0, len(pcm_bytes), chunk_size):
+        await ws.send_bytes(pcm_bytes[i:i + chunk_size])
+    await ws.send_text("FIN_AUDIO")
+
+
+async def vigilante_alarmas():
+    """Bucle en segundo plano que dispara las alarmas cuando llega su hora."""
+    tono_pcm = await asyncio.to_thread(generar_tono_alarma_pcm)
+    print("Vigilante de alarmas iniciado (Zona horaria: Europe/Madrid).")
+
+    while True:
+        try:
+            ahora_hhmm = datetime.now(ZoneInfo("Europe/Madrid")).strftime("%H:%M")
+            ahora_sin_cero = ahora_hhmm.lstrip("0") if not ahora_hhmm.startswith("00:") else ahora_hhmm
+
+            alarmas_pendientes = await Alarma.find(
+                Alarma.activa == True,
+                {"hora": {"$in": [ahora_hhmm, ahora_sin_cero]}},
+            ).to_list()
+
+            for alarma in alarmas_pendientes:
+                alarma.activa = False
+                await alarma.save()
+
+                print(f"¡SONANDO ALARMA! ({ahora_hhmm}) -> {alarma.hora} - {alarma.etiqueta} | WS: {esp32_websocket is not None}")
+
+                if esp32_websocket is not None:
+                    try:
+                        frase = f"Son las {alarma.hora}. Alarma de {alarma.etiqueta}."
+                        await esp32_websocket.send_json({
+                            "accion": "sonar_alarma",
+                            "mensaje": frase,
+                            "datos": {"hora": alarma.hora, "etiqueta": alarma.etiqueta},
+                        })
+
+                        silencio = b"\x00" * 24000  # 0.5s de pausa entre repeticiones
+                        audio_completo = (tono_pcm + silencio) * 3  # Melodía instrumental 3 veces (~13s)
+                        await enviar_audio_a_esp32(esp32_websocket, audio_completo)
+                    except Exception as e:
+                        print(f"Error enviando alarma a ESP32: {e}")
+
+        except Exception as e:
+            print(f"Error en vigilante de alarmas: {e}")
+
+        await asyncio.sleep(5)
 
 
 @asynccontextmanager
@@ -21,7 +75,10 @@ async def lifespan(app: FastAPI):
     client = AsyncIOMotorClient(mongo_uri)
     await init_beanie(database=client.get_default_database(), document_models=[Alarma])
     print("Conectado a MongoDB y Beanie inicializado")
+
+    tarea_alarmas = asyncio.create_task(vigilante_alarmas())
     yield
+    tarea_alarmas.cancel()
     client.close()
 
 
@@ -87,7 +144,9 @@ def pcm_a_wav_bytes(
 
 @app.websocket("/ws/audio")
 async def websocket_audio(websocket: WebSocket):
+    global esp32_websocket
     await websocket.accept()
+    esp32_websocket = websocket
     audio_buffer = bytearray()
 
     try:
@@ -116,16 +175,12 @@ async def websocket_audio(websocket: WebSocket):
                         resultado = await procesar_audio_bytes(wav_bytes)
                         await websocket.send_json(resultado)
 
-                        # Si hay frase de respuesta (y no fue silencio), generamos y enviamos la voz en chunks
                         mensaje_voz = resultado.get("mensaje")
                         if mensaje_voz:
                             audio_tts = await texto_a_audio_bytes(mensaje_voz)
                             if audio_tts:
                                 pcm_tts = audio_tts[44:] if audio_tts.startswith(b"RIFF") else audio_tts
-                                chunk_size = 4096
-                                for i in range(0, len(pcm_tts), chunk_size):
-                                    await websocket.send_bytes(pcm_tts[i:i + chunk_size])
-                                await websocket.send_text("FIN_AUDIO")
+                                await enviar_audio_a_esp32(websocket, pcm_tts)
 
                     except AudioProcessingError as e:
                         await websocket.send_json({"accion": "error", "mensaje": str(e)})
@@ -137,12 +192,9 @@ async def websocket_audio(websocket: WebSocket):
 
     except WebSocketDisconnect:
         print("Cliente ESP32 desconectado del WebSocket.")
-
-
-@app.get("/test")
-async def test():
-    print("se ha llamado a esta funcion de test")
-    return {"Status": "Ok"}
+    finally:
+        if esp32_websocket is websocket:
+            esp32_websocket = None
 
 
 if __name__ == "__main__":
