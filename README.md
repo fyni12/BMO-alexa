@@ -1,57 +1,211 @@
-# Ejercucion en windows
+# BMO-Alexa
 
-crear el venv
+Backend del asistente de voz empotrado **BMO**, desarrollado con **FastAPI** y pensado para comunicarse con un dispositivo **ESP32** (aunque también expone endpoints HTTP). Permite transcribir voz en español de forma local, interpretar órdenes y conversaciones mediante **DeepSeek**, gestionar alarmas persistentes en **MongoDB** y devolver respuestas habladas y tonos de alarma en audio PCM crudo.
 
-``` bash
-python -m venv .venv
+---
+
+## Características principales
+
+- **Reconocimiento de voz local (STT):** Transcripción en español mediante **Vosk** (`vosk-model-small-es-0.42`) con lectura directa para WAV PCM 16 kHz mono y conversión automática con `ffmpeg` para otros formatos (MP3, M4A, OGG, WebM, etc.).
+- **Comprensión de lenguaje natural y herramientas:** Integración con **DeepSeek** (`deepseek-chat`) mediante *function calling* para conversar o ejecutar acciones sobre alarmas (`crear_alarma`, `listar_alarmas`, `borrar_alarma` individual o masiva).
+- **Persistencia en MongoDB:** Almacenamiento asíncrono de alarmas con **Motor** y **Beanie**.
+- **Vigilante de alarmas en segundo plano:** Comprueba cada 5 segundos las alarmas activas (zona horaria `Europe/Madrid`) y, al llegar su hora, notifica a la ESP32 conectada y reproduce una melodía chiptune estilo BMO generada con `ffmpeg`.
+- **Síntesis de voz (TTS) optimizada para altavoz pequeño:** Generación de voz con **edge-tts** (`es-ES-ElviraNeural`, tono `+18Hz`, velocidad `+5%`) procesada con filtros de `ffmpeg` (filtro paso alto, compresor, ecualizador y limitador) a PCM crudo de 24 kHz, 16-bit mono.
+- **Comunicación en tiempo real por WebSocket:** Streaming de audio bidireccional entre el servidor y la ESP32 en `/ws/audio`.
+
+---
+
+## Estructura del proyecto
+
+```text
+BMO-alexa/
+├── src/
+│   ├── main.py             # Servidor FastAPI, lifespan, endpoints HTTP/WS y vigilante de alarmas
+│   ├── transcriber.py      # Transcripción de audio con Vosk y conversión con ffmpeg
+│   ├── deepseekClient.py   # Cliente asíncrono de DeepSeek y prompt del sistema de BMO
+│   ├── tools.py            # Definición de herramientas (crear, listar y borrar alarmas)
+│   ├── services.py         # Normalización de horas y lógica CRUD de alarmas
+│   ├── models.py           # Modelo Beanie de Alarma (colección "alarmas")
+│   ├── tts.py              # Síntesis de voz con edge-tts y generador de melodía chiptune
+│   ├── test.py             # Script interactivo para probar Vosk con el micrófono local
+│   └── model/              # Modelo local de Vosk en español
+├── compose.yaml            # Orquestación Docker (API + MongoDB 7)
+├── Dockerfile              # Imagen Python 3.12-slim con ffmpeg y modelo Vosk
+├── requirements.txt        # Dependencias de Python
+├── .env.example            # Plantilla de variables de entorno
+└── README.md
 ```
 
-luego para activar el venv
+---
+
+## Librerías y tecnologías
+
+- **fastapi**: Framework web para la creación de la API REST y WebSocket.
+- **uvicorn**: Servidor ASGI para ejecutar FastAPI.
+- **pydantic** / **pydantic-settings**: Validación de datos y configuración.
+- **httpx**: Cliente HTTP asíncrono.
+- **motor** / **beanie**: Driver asíncrono y ODM para MongoDB.
+- **vosk**: Motor de reconocimiento de voz offline en español.
+- **openai**: SDK utilizado para conectar con la API de DeepSeek (`https://api.deepseek.com`).
+- **edge-tts**: Síntesis de texto a voz neuronal.
+- **python-multipart**: Soporte para subida de archivos de audio en `/transcribe`.
+- **tzdata**: Datos de zonas horarias (`Europe/Madrid`).
+- **ffmpeg** *(dependencia de sistema)*: Conversión de formatos de audio, ecualización TTS y generación del tono de alarma.
+
+---
+
+## Configuración de variables de entorno
+
+Copia `.env.example` a `.env` y rellena los valores necesarios:
+
+```env
+HOST_PORT=8000
+HOST_IP=0.0.0.0
+DEEPSEEK_API_KEY=tu_api_key_de_deepseek
+```
+
+| Variable | Obligatoria | Valor por defecto | Descripción |
+| --- | :---: | --- | --- |
+| `DEEPSEEK_API_KEY` | Sí | — | Clave de API de DeepSeek. |
+| `HOST_PORT` | No | `8000` | Puerto expuesto en el host al usar Docker Compose. |
+| `HOST_IP` | No | — | IP del host (referencia para despliegue local). |
+| `MONGO_URI` | No | `mongodb://mongo:27017/bmo_db` | URI de conexión a MongoDB. En ejecución local suele ser `mongodb://localhost:27017/bmo_db`. |
+| `VOSK_MODEL_PATH` | No | `/app/model` | Ruta al modelo de Vosk. En ejecución local usa `src/model`. |
+
+---
+
+## Ejecución
+
+### Docker (recomendado)
+
+Levanta el contenedor de la API (`bmo-api`) junto con MongoDB (`bmo-mongo`) y su volumen persistente:
 
 ```bash
-.\.venv\Scripts\Activate.ps1
-```
-
-
-
-# librerias
-
-- uvicorn: servidor para ejecutar fastAPI
-- fastAPI: framework para la creacion de la api
-- httpx: para hacer peticiones http
-- pydantic: para validacion de datos (un poco opcional)
-
-# Ejecucion
-## local
-para ejecutar la aplicacion
-
-```
-python -m src.main --host 0.0.0.0 --port 8000
-```
-
-## docker
-
-en caso de querer ejecutar su contenedor 
-
-```
 docker compose up -d --build
 ```
 
+Otros comandos útiles:
 
-# Despliegue local
+```bash
+# Ver logs de la API en tiempo real
+docker compose logs -f api
 
-para realizar un despliegue local es necesario abrir un puerto 
-abrir el puerto
-
-```
- New-NetFirewallRule -DisplayName "FastAPI Docker 8000" -Direction Inbound -LocalPort 8000 -Protocol TCP -Action Allow
-
-
-#solo para red privada (creo)
- Set-NetFirewallRule -DisplayName "FastAPI Docker 8000" -RemoteAddress "192.168.137.0/24"
+# Detener y eliminar contenedores
+docker compose down
 ```
 
-cerrar el puerto
+### Local en Windows
+
+Requisitos previos: **Python 3.12+**, **ffmpeg** accesible en el `PATH` y una instancia de **MongoDB** en ejecución.
+
+1. Crear el entorno virtual:
+
+```powershell
+python -m venv .venv
 ```
+
+2. Activar el entorno virtual:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+3. Instalar dependencias:
+
+```powershell
+pip install -r requirements.txt
+```
+
+4. Definir las variables de entorno en la sesión (o cargarlas desde `.env`):
+
+```powershell
+$env:DEEPSEEK_API_KEY = "tu_api_key_de_deepseek"
+$env:MONGO_URI = "mongodb://localhost:27017/bmo_db"
+$env:VOSK_MODEL_PATH = "src/model"
+```
+
+5. Ejecutar la aplicación:
+
+```powershell
+python -m src.main --host 0.0.0.0 --port 8000
+```
+
+> Puedes añadir `--reload` durante el desarrollo para recargar automáticamente al editar el código.
+
+---
+
+## Endpoints y protocolo
+
+### `GET /health`
+
+Comprueba que el servidor está activo.
+
+```json
+{
+  "Status": "Ok"
+}
+```
+
+### `POST /transcribe`
+
+Recibe un archivo de audio (`multipart/form-data`, campo `file`), lo transcribe con Vosk y ejecuta la acción correspondiente con DeepSeek y MongoDB.
+
+Ejemplo de respuesta:
+
+```json
+{
+  "filename": "orden.wav",
+  "text": "pon una alarma a las ocho y media para clase",
+  "accion": "crear_alarma",
+  "mensaje": "Alarma programada a las 08:30 (Clase).",
+  "datos": {
+    "hora": "08:30",
+    "etiqueta": "Clase"
+  }
+}
+```
+
+### `WS /ws/audio`
+
+Canal WebSocket bidireccional para la **ESP32**:
+
+- **Cliente -> Servidor:**
+  - Tramas binarias con audio PCM crudo (`16 kHz`, `16-bit signed LE`, mono; límite máximo de `10 MB` por turno).
+  - Mensaje de texto `"FIN"` para finalizar la grabación y procesar el audio acumulado.
+  - Mensaje de texto `"CANCELAR"` para descartar el buffer actual.
+- **Servidor -> Cliente:**
+  - Mensaje JSON con la respuesta (`accion`, `mensaje`, `datos`, `text`).
+  - Si existe `mensaje` de voz, envío del audio TTS en PCM crudo (`24 kHz`, `16-bit signed LE`, mono) en bloques de `4096` bytes seguido del texto `"FIN_AUDIO"`.
+  - Cuando se dispara una alarma programada, el servidor envía un JSON con `"accion": "sonar_alarma"` seguido de la melodía en PCM crudo (`24 kHz`, `16-bit`, mono) y `"FIN_AUDIO"`.
+
+---
+
+## Prueba local de micrófono (Vosk)
+
+Para probar únicamente la transcripción de voz desde el micrófono en tu equipo:
+
+```powershell
+pip install numpy sounddevice
+python -m src.test
+```
+
+---
+
+## Despliegue local (Firewall en Windows)
+
+Para permitir que la ESP32 u otros dispositivos de la red local se conecten al servidor en Windows es necesario abrir el puerto `8000` en el firewall (ejecutar PowerShell como Administrador):
+
+Abrir el puerto:
+
+```powershell
+New-NetFirewallRule -DisplayName "FastAPI Docker 8000" -Direction Inbound -LocalPort 8000 -Protocol TCP -Action Allow
+
+# Restringir solo a una subred privada (opcional)
+Set-NetFirewallRule -DisplayName "FastAPI Docker 8000" -RemoteAddress "192.168.137.0/24"
+```
+
+Cerrar el puerto:
+
+```powershell
 Remove-NetFirewallRule -DisplayName "FastAPI Docker 8000"
 ```
