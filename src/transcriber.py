@@ -47,7 +47,11 @@ class AudioTranscriber:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-            pcm_data, _ = process.communicate(input=audio_bytes)
+            pcm_data, _ = process.communicate(input=audio_bytes, timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise AudioProcessingError("Tiempo de espera agotado convirtiendo el audio con ffmpeg.")
         except FileNotFoundError:
             raise AudioProcessingError("ffmpeg no está instalado y el audio no es WAV 16kHz mono.")
 

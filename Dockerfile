@@ -5,11 +5,12 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-# Instalamos wget, unzip y ffmpeg (necesario para convertir audios del móvil)
+# Instalamos wget, unzip, ffmpeg y tzdata (necesario para ZoneInfo Europe/Madrid y audio)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     unzip \
     ffmpeg \
+    tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 # Descargamos y descomprimimos el modelo ligero de Vosk en español (~40 MB)
@@ -24,4 +25,4 @@ RUN pip install --no-cache-dir --upgrade -r requirements.txt
 COPY ./src ./src
 
 EXPOSE 8000
-CMD ["sh", "-c", "exec python -m src.main --host ${HOST_IP:-0.0.0.0} --port ${HOST_PORT:-8000}"]
+CMD ["python", "-m", "src.main", "--host", "0.0.0.0", "--port", "8000"]

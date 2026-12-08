@@ -5,10 +5,21 @@ import os
 from openai import AsyncOpenAI
 from src.tools import ALARMAS_TOOLS
 
-client = AsyncOpenAI(
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
-    base_url="https://api.deepseek.com",
-)
+_client: AsyncOpenAI | None = None
+
+
+def _get_client() -> AsyncOpenAI:
+    global _client
+    if _client is None:
+        api_key = os.getenv("DEEPSEEK_API_KEY")
+        if not api_key:
+            raise RuntimeError("DEEPSEEK_API_KEY no está configurada en las variables de entorno.")
+        _client = AsyncOpenAI(
+            api_key=api_key,
+            base_url="https://api.deepseek.com",
+            timeout=30.0,
+        )
+    return _client
 
 
 async def consultar_deepseek(texto_usuario: str) -> dict:
@@ -17,6 +28,7 @@ async def consultar_deepseek(texto_usuario: str) -> dict:
     en_1_min = (ahora_dt + timedelta(minutes=1)).strftime("%H:%M")
     en_5_min = (ahora_dt + timedelta(minutes=5)).strftime("%H:%M")
 
+    client = _get_client()
     response = await client.chat.completions.create(
         model="deepseek-chat",
         messages=[
@@ -39,20 +51,31 @@ async def consultar_deepseek(texto_usuario: str) -> dict:
         ],
         tools=ALARMAS_TOOLS,
         tool_choice="auto",
-        max_tokens=150,
+        max_tokens=200,
     )
 
     mensaje = response.choices[0].message
 
     if mensaje.tool_calls:
-        llamada = mensaje.tool_calls[0].function
+        acciones = []
+        for tool_call in mensaje.tool_calls:
+            llamada = tool_call.function
+            try:
+                datos = json.loads(llamada.arguments) if llamada.arguments else {}
+                if not isinstance(datos, dict):
+                    datos = {}
+            except json.JSONDecodeError:
+                datos = {}
+            acciones.append({
+                "accion": llamada.name,
+                "datos": datos,
+            })
         return {
-            "tipo": "accion",
-            "accion": llamada.name,
-            "datos": json.loads(llamada.arguments),
+            "tipo": "acciones",
+            "acciones": acciones,
         }
 
     return {
         "tipo": "chat",
-        "respuesta": mensaje.content,
+        "respuesta": (mensaje.content or "").strip(),
     }

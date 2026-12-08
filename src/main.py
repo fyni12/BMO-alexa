@@ -17,6 +17,8 @@ from src.models import Alarma
 from src.tts import texto_a_audio_bytes, generar_tono_alarma_pcm
 
 esp32_websocket: WebSocket | None = None
+esp32_ws_lock = asyncio.Lock()
+MAX_AUDIO_BUFFER_BYTES = 10 * 1024 * 1024  # 10 MB (~5.5 min de PCM 16kHz 16-bit mono)
 
 
 async def enviar_audio_a_esp32(ws: WebSocket, pcm_bytes: bytes):
@@ -29,7 +31,12 @@ async def enviar_audio_a_esp32(ws: WebSocket, pcm_bytes: bytes):
 
 async def vigilante_alarmas():
     """Bucle en segundo plano que dispara las alarmas cuando llega su hora."""
-    tono_pcm = await asyncio.to_thread(generar_tono_alarma_pcm)
+    try:
+        tono_pcm = await asyncio.to_thread(generar_tono_alarma_pcm)
+    except Exception as e:
+        print(f"Error generando tono de alarma con ffmpeg: {e}")
+        tono_pcm = b""
+
     print("Vigilante de alarmas iniciado (Zona horaria: Europe/Madrid).")
 
     while True:
@@ -46,20 +53,25 @@ async def vigilante_alarmas():
                 alarma.activa = False
                 await alarma.save()
 
-                print(f"¡SONANDO ALARMA! ({ahora_hhmm}) -> {alarma.hora} - {alarma.etiqueta} | WS: {esp32_websocket is not None}")
+                ws = esp32_websocket
+                print(f"¡SONANDO ALARMA! ({ahora_hhmm}) -> {alarma.hora} - {alarma.etiqueta} | WS: {ws is not None}")
 
-                if esp32_websocket is not None:
+                if ws is not None:
                     try:
                         frase = f"Son las {alarma.hora}. Alarma de {alarma.etiqueta}."
-                        await esp32_websocket.send_json({
-                            "accion": "sonar_alarma",
-                            "mensaje": frase,
-                            "datos": {"hora": alarma.hora, "etiqueta": alarma.etiqueta},
-                        })
+                        async with esp32_ws_lock:
+                            await ws.send_json({
+                                "accion": "sonar_alarma",
+                                "mensaje": frase,
+                                "datos": {"hora": alarma.hora, "etiqueta": alarma.etiqueta},
+                            })
 
-                        silencio = b"\x00" * 24000  # 0.5s de pausa entre repeticiones
-                        audio_completo = (tono_pcm + silencio) * 3  # Melodía instrumental 3 veces (~13s)
-                        await enviar_audio_a_esp32(esp32_websocket, audio_completo)
+                            if tono_pcm:
+                                silencio = b"\x00" * 24000  # 0.5s de pausa entre repeticiones
+                                audio_completo = (tono_pcm + silencio) * 3  # Melodía instrumental 3 veces (~26s)
+                                await enviar_audio_a_esp32(ws, audio_completo)
+                            else:
+                                await ws.send_text("FIN_AUDIO")
                     except Exception as e:
                         print(f"Error enviando alarma a ESP32: {e}")
 
@@ -77,13 +89,19 @@ async def lifespan(app: FastAPI):
     print("Conectado a MongoDB y Beanie inicializado")
 
     tarea_alarmas = asyncio.create_task(vigilante_alarmas())
-    yield
-    tarea_alarmas.cancel()
-    client.close()
+    try:
+        yield
+    finally:
+        tarea_alarmas.cancel()
+        try:
+            await tarea_alarmas
+        except asyncio.CancelledError:
+            pass
+        client.close()
 
 
 app = FastAPI(lifespan=lifespan)
-transcriber = AudioTranscriber(model_path="/app/model")
+transcriber = AudioTranscriber(model_path=os.getenv("VOSK_MODEL_PATH", "/app/model"))
 
 
 @app.get("/health")
@@ -93,7 +111,7 @@ def health_status():
 
 async def procesar_audio_bytes(audio_bytes: bytes) -> dict:
     """Flujo compartido: Vosk (STT) -> DeepSeek + MongoDB."""
-    text = transcriber.transcribe(audio_bytes)
+    text = await asyncio.to_thread(transcriber.transcribe, audio_bytes)
 
     if not text or not text.strip():
         return {
@@ -158,6 +176,14 @@ async def websocket_audio(websocket: WebSocket):
                 break
 
             if "bytes" in mensaje and mensaje["bytes"] is not None:
+                if len(audio_buffer) + len(mensaje["bytes"]) > MAX_AUDIO_BUFFER_BYTES:
+                    audio_buffer.clear()
+                    async with esp32_ws_lock:
+                        await websocket.send_json({
+                            "accion": "error",
+                            "mensaje": "El audio enviado supera el tamaño máximo permitido.",
+                        })
+                    continue
                 audio_buffer.extend(mensaje["bytes"])
 
             elif "text" in mensaje and mensaje["text"] is not None:
@@ -165,7 +191,8 @@ async def websocket_audio(websocket: WebSocket):
 
                 if comando == "FIN":
                     if not audio_buffer:
-                        await websocket.send_json({"accion": "error", "mensaje": "Buffer vacío"})
+                        async with esp32_ws_lock:
+                            await websocket.send_json({"accion": "error", "mensaje": "Buffer vacío"})
                         continue
 
                     wav_bytes = pcm_a_wav_bytes(bytes(audio_buffer))
@@ -173,19 +200,30 @@ async def websocket_audio(websocket: WebSocket):
 
                     try:
                         resultado = await procesar_audio_bytes(wav_bytes)
-                        await websocket.send_json(resultado)
-
-                        mensaje_voz = resultado.get("mensaje")
-                        if mensaje_voz:
-                            audio_tts = await texto_a_audio_bytes(mensaje_voz)
-                            if audio_tts:
-                                pcm_tts = audio_tts[44:] if audio_tts.startswith(b"RIFF") else audio_tts
-                                await enviar_audio_a_esp32(websocket, pcm_tts)
-
                     except AudioProcessingError as e:
-                        await websocket.send_json({"accion": "error", "mensaje": str(e)})
+                        async with esp32_ws_lock:
+                            await websocket.send_json({"accion": "error", "mensaje": str(e)})
+                        continue
                     except Exception as e:
-                        await websocket.send_json({"accion": "error", "mensaje": f"Error interno: {str(e)}"})
+                        async with esp32_ws_lock:
+                            await websocket.send_json({"accion": "error", "mensaje": f"Error interno: {str(e)}"})
+                        continue
+
+                    mensaje_voz = resultado.get("mensaje")
+                    pcm_tts = b""
+                    if mensaje_voz:
+                        try:
+                            pcm_tts = await texto_a_audio_bytes(mensaje_voz)
+                        except Exception as e:
+                            print(f"Error generando TTS para ESP32: {e}")
+
+                    async with esp32_ws_lock:
+                        await websocket.send_json(resultado)
+                        if mensaje_voz:
+                            if pcm_tts:
+                                await enviar_audio_a_esp32(websocket, pcm_tts)
+                            else:
+                                await websocket.send_text("FIN_AUDIO")
 
                 elif comando == "CANCELAR":
                     audio_buffer.clear()

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import subprocess
 import edge_tts
@@ -8,14 +9,7 @@ PITCH_BMO = "+18Hz"
 RATE_BMO = "+5%"
 
 
-async def texto_a_audio_bytes(texto: str) -> bytes:
-    """
-    Convierte una frase de texto en bytes de audio WAV (PCM 16-bit mono 24kHz)
-    ecualizado y comprimido para altavoces pequeños con ffmpeg.
-    """
-    if not texto or not texto.strip():
-        return b""
-
+async def _descargar_tts_mp3(texto: str) -> bytes:
     communicate = edge_tts.Communicate(
         text=texto,
         voice=VOZ_BMO,
@@ -27,8 +21,18 @@ async def texto_a_audio_bytes(texto: str) -> bytes:
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
             mp3_buffer.write(chunk["data"])
+    return mp3_buffer.getvalue()
 
-    mp3_bytes = mp3_buffer.getvalue()
+
+async def texto_a_audio_bytes(texto: str) -> bytes:
+    """
+    Convierte una frase de texto en bytes de audio PCM crudo (16-bit signed LE,
+    mono, 24kHz) ecualizado y comprimido para altavoces pequeños con ffmpeg.
+    """
+    if not texto or not texto.strip():
+        return b""
+
+    mp3_bytes = await asyncio.wait_for(_descargar_tts_mp3(texto), timeout=20.0)
     if not mp3_bytes:
         return b""
 
@@ -40,26 +44,37 @@ async def texto_a_audio_bytes(texto: str) -> bytes:
         "alimiter=limit=0.95"
     )
 
-    proceso = subprocess.run(
-        [
-            "ffmpeg",
-            "-i", "pipe:0",
-            "-af", filtros_audio,
-            "-ar", "24000",
-            "-ac", "1",
-            "-f", "wav",
-            "pipe:1",
-        ],
-        input=mp3_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=True,
+    proceso = await asyncio.create_subprocess_exec(
+        "ffmpeg",
+        "-i", "pipe:0",
+        "-af", filtros_audio,
+        "-ar", "24000",
+        "-ac", "1",
+        "-f", "s16le",
+        "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
     )
-    return proceso.stdout
+
+    try:
+        stdout, _ = await asyncio.wait_for(
+            proceso.communicate(input=mp3_bytes),
+            timeout=20.0,
+        )
+    except asyncio.TimeoutError:
+        proceso.kill()
+        await proceso.communicate()
+        raise RuntimeError("Timeout ejecutando ffmpeg para convertir audio TTS.")
+
+    if proceso.returncode != 0:
+        raise RuntimeError(f"ffmpeg falló convirtiendo TTS (código {proceso.returncode}).")
+
+    return stdout
 
 
 def generar_tono_alarma_pcm() -> bytes:
-    """Genera el estribillo completo de Jingle Bells estilo chiptune BMO (24kHz mono, ~8s)."""
+    """Genera el estribillo completo de Jingle Bells estilo chiptune BMO (24kHz mono, ~8.1s)."""
     # Do5=523.25, Re5=587.33, Mi5=659.25, Fa5=698.46, Sol5=783.99
     notas = [
         # Parte 1: Mi-Mi-Mi, Mi-Mi-Mi, Mi-Sol-Do-Re-Mi
@@ -116,5 +131,6 @@ def generar_tono_alarma_pcm() -> bytes:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         check=True,
+        timeout=20,
     )
     return proceso.stdout
