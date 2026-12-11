@@ -191,7 +191,47 @@ python -m src.test
 
 ---
 
-## Despliegue local (Firewall en Windows)
+## Despliegue local y red para ESP32
+
+### Linux (Ubuntu): Interfaz virtual Wi-Fi (`ap0`) en 2.4 GHz
+
+La **ESP32-S3** únicamente soporta redes Wi-Fi en la banda de **2.4 GHz** y los puntos de acceso creados desde smartphones suelen activar aislamiento entre clientes (*AP Isolation*), bloqueando la comunicación local hacia el servidor. Para evitar ambas limitaciones sin perder conexión a internet en el portátil, se crea una interfaz virtual Wi-Fi (`ap0`) que comparte la conexión por NAT:
+
+1. **Instalar `linux-wifi-hotspot`:**
+
+```bash
+sudo add-apt-repository ppa:lakinduakash/lwh -y
+sudo apt update && sudo apt install linux-wifi-hotspot -y
+```
+
+2. **Conectar el portátil a una red Wi-Fi de 2.4 GHz** (canales `1` a `13`, ya que las tarjetas Intel usan el mismo canal de radio para el cliente y el punto de acceso virtual):
+
+```bash
+# Comprobar redes y canales disponibles
+nmcli -f SSID,BSSID,CHAN,FREQ dev wifi list
+
+# Conectar forzando el BSSID de 2.4 GHz si el router tiene doble banda
+nmcli dev wifi connect "NOMBRE_TU_WIFI" bssid XX:XX:XX:XX:XX:XX
+```
+
+3. **Levantar el punto de acceso virtual `BMO_Net` en `10.42.0.1`** (mantener esta terminal abierta mientras se use BMO):
+
+```bash
+WIFI_IF=$(nmcli -t -f DEVICE,TYPE dev \vert{} grep ':wifi$' | cut -d: -f1 | head -n1)
+sudo create_ap --freq-band 2.4 -g 10.42.0.1 $WIFI_IF$WIFI_IF "BMO_Net" "bmo12345"
+```
+
+4. **Configurar `secrets.h` en el firmware de la ESP32:**
+
+```cpp
+#pragma once
+
+#define WIFI_SSID "BMO_Net"
+#define WIFI_PASSWORD "bmo12345"
+#define WS_SERVER_URL "ws://10.42.0.1:8000/ws/audio"
+```
+
+### Windows: Apertura de puerto en Firewall
 
 Para permitir que la ESP32 u otros dispositivos de la red local se conecten al servidor en Windows es necesario abrir el puerto `8000` en el firewall (ejecutar PowerShell como Administrador):
 
