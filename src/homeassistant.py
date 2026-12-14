@@ -50,6 +50,55 @@ _MODOS_CLIMA_ES: dict[str, str] = {
     "off": "off",
 }
 
+# Palabras genéricas que NO deben contar como coincidencia de habitación/dispositivo
+_STOPWORDS_DISPOSITIVO = {
+    "el", "la", "los", "las", "de", "del", "en", "un", "una", "mi", "mis", "al",
+    "luz", "luces", "lampara", "lamparas", "bombilla", "bombillas", "foco", "focos",
+    "light", "lights", "lamp", "bulb",
+    "enchufe", "enchufes", "interruptor", "interruptores", "switch",
+    "termostato", "clima", "climatizacion", "dispositivo", "dispositivos", "grupo",
+}
+
+# Sinónimos canónicos (español + inglés por si alguna entidad conserva nombre original de HA)
+_SINONIMOS_TOKEN: dict[str, str] = {
+    "salon": "salon",
+    "sala": "salon",
+    "comedor": "salon",
+    "living": "salon",
+    "ceiling": "salon",
+    "techo": "salon",
+    "dormitorio": "dormitorio",
+    "habitacion": "dormitorio",
+    "cuarto": "dormitorio",
+    "pieza": "dormitorio",
+    "cama": "dormitorio",
+    "bed": "dormitorio",
+    "bedroom": "dormitorio",
+    "cocina": "cocina",
+    "kitchen": "cocina",
+    "bano": "bano",
+    "aseo": "bano",
+    "bathroom": "bano",
+    "entrada": "entrada",
+    "pasillo": "pasillo",
+    "entrance": "entrada",
+    "hall": "pasillo",
+    "tele": "tele",
+    "tv": "tele",
+    "television": "tele",
+    "escritorio": "escritorio",
+    "pc": "escritorio",
+    "ordenador": "escritorio",
+    "mesa": "escritorio",
+    "decorative": "escritorio",
+    "aire": "aire",
+    "acondicionado": "aire",
+    "hvac": "aire",
+    "calefaccion": "calefaccion",
+    "heatpump": "salon",
+    "ecobee": "dormitorio",
+}
+
 _HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 
@@ -64,6 +113,18 @@ def normalizar_texto(texto: str) -> str:
         if unicodedata.category(c) != "Mn"
     )
     return re.sub(r"\s+", " ", sin_tildes.lower()).strip()
+
+
+def _tokens_significativos(texto: str) -> set[str]:
+    """Extrae tokens normalizados ignorando palabras genéricas y aplicando sinónimos."""
+    norm = normalizar_texto(texto)
+    crudos = re.findall(r"[a-z0-9]+", norm)
+    tokens = set()
+    for t in crudos:
+        if t in _STOPWORDS_DISPOSITIVO:
+            continue
+        tokens.add(_SINONIMOS_TOKEN.get(t, t))
+    return tokens
 
 
 def resolver_color_rgb(color: str | None) -> list[int] | None:
@@ -124,13 +185,18 @@ def _formatear_entidad(raw: dict) -> dict | None:
     attrs = raw.get("attributes") or {}
     nombre = attrs.get("friendly_name") or entity_id
     estado = raw.get("state", "unknown")
+    miembros_grupo = attrs.get("entity_id")
+    es_grupo = isinstance(miembros_grupo, list) and len(miembros_grupo) > 0
 
     item: dict = {
         "entity_id": entity_id,
         "dominio": dominio,
         "nombre": nombre,
         "estado": estado,
+        "es_grupo": es_grupo,
     }
+    if es_grupo:
+        item["miembros"] = list(miembros_grupo)
 
     if dominio == "light":
         brightness = attrs.get("brightness")
@@ -186,8 +252,59 @@ async def listar_dispositivos(silencioso: bool = False) -> list[dict]:
         formateado = _formatear_entidad(raw)
         if formateado:
             dispositivos.append(formateado)
-    dispositivos.sort(key=lambda d: (d["dominio"], normalizar_texto(d["nombre"])))
+    dispositivos.sort(key=lambda d: (d["dominio"], not d.get("es_grupo", False), normalizar_texto(d["nombre"])))
     return dispositivos
+
+
+def buscar_dispositivos(
+    dispositivos: list[dict],
+    objetivo: str | None,
+    dominio: str | None = None,
+) -> list[dict]:
+    """
+    Busca uno o varios dispositivos que coincidan por entity_id, nombre natural,
+    sinónimos de habitación o grupo de Home Assistant.
+    """
+    candidatos = [d for d in dispositivos if dominio is None or d["dominio"] == dominio]
+    if not candidatos:
+        return []
+    if not objetivo or not isinstance(objetivo, str):
+        return candidatos if len(candidatos) == 1 else []
+
+    obj_norm = normalizar_texto(objetivo)
+    if not obj_norm:
+        return []
+
+    # 1. Coincidencia exacta por entity_id o nombre normalizado
+    for d in candidatos:
+        if d["entity_id"].lower() == obj_norm or normalizar_texto(d["nombre"]) == obj_norm:
+            return [d]
+
+    # 2. Coincidencia por tokens significativos + sinónimos (comparando nombre Y entity_id)
+    tokens_obj = _tokens_significativos(objetivo)
+    if not tokens_obj:
+        return []
+
+    coincidencias: list[tuple[int, dict]] = []
+    for d in candidatos:
+        object_id = d["entity_id"].split(".", 1)[-1].replace("_", " ")
+        tokens_dev = _tokens_significativos(f"{d['nombre']} {object_id}")
+        score = len(tokens_obj & tokens_dev)
+        if score > 0:
+            coincidencias.append((score, d))
+
+    if not coincidencias:
+        return []
+
+    max_score = max(score for score, _ in coincidencias)
+    mejores = [d for score, d in coincidencias if score == max_score]
+
+    # Si entre los mejores hay un grupo de HA (ej. light.luces_del_salon), priorizamos el grupo
+    grupos = [d for d in mejores if d.get("es_grupo")]
+    if grupos:
+        return [grupos[0]]
+
+    return mejores
 
 
 def buscar_dispositivo(
@@ -195,51 +312,14 @@ def buscar_dispositivo(
     objetivo: str | None,
     dominio: str | None = None,
 ) -> dict | None:
-    """Busca el dispositivo que mejor coincide por entity_id o nombre natural en español."""
-    candidatos = [d for d in dispositivos if dominio is None or d["dominio"] == dominio]
-    if not candidatos:
-        return None
-    if not objetivo or not isinstance(objetivo, str):
-        return candidatos[0] if len(candidatos) == 1 else None
-
-    obj_norm = normalizar_texto(objetivo)
-    if not obj_norm:
-        return None
-
-    # 1. Coincidencia exacta por entity_id o nombre normalizado
-    for d in candidatos:
-        if d["entity_id"].lower() == obj_norm or normalizar_texto(d["nombre"]) == obj_norm:
-            return d
-
-    # 2. Coincidencia parcial directa (substring)
-    for d in candidatos:
-        nombre_norm = normalizar_texto(d["nombre"])
-        if obj_norm in nombre_norm or nombre_norm in obj_norm:
-            return d
-
-    # 3. Mayor solapamiento de palabras significativas (ignorando artículos/preposiciones)
-    stop = {"el", "la", "los", "las", "de", "del", "en", "un", "una", "mi", "mis"}
-    tokens_obj = {t for t in re.findall(r"[a-z0-9]+", obj_norm) if t not in stop}
-    if not tokens_obj:
-        return None
-
-    mejor: dict | None = None
-    mejor_score = 0
-    for d in candidatos:
-        tokens_dev = {
-            t for t in re.findall(r"[a-z0-9]+", normalizar_texto(d["nombre"]))
-            if t not in stop
-        }
-        score = len(tokens_obj & tokens_dev)
-        if score > mejor_score:
-            mejor_score = score
-            mejor = d
-
-    return mejor if mejor_score > 0 else None
+    """Devuelve el mejor dispositivo único coincidente (wrapper sobre buscar_dispositivos)."""
+    encontrados = buscar_dispositivos(dispositivos, objetivo, dominio=dominio)
+    return encontrados[0] if encontrados else None
 
 
 async def llamar_servicio(dominio: str, servicio: str, payload: dict) -> list[dict]:
     """Ejecuta un servicio en Home Assistant (POST /api/services/{dominio}/{servicio})."""
+    print(f"[DOMÓTICA] POST /api/services/{dominio}/{servicio} -> {payload}")
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.post(
@@ -265,7 +345,7 @@ async def llamar_servicio(dominio: str, servicio: str, payload: dict) -> list[di
 
 
 async def controlar_luz(
-    entity_id: str,
+    entity_id: str | list[str],
     accion: str,
     brillo_pct: int | None = None,
     color: str | None = None,
@@ -286,7 +366,28 @@ async def controlar_luz(
     if rgb is not None:
         payload["rgb_color"] = rgb
 
-    await llamar_servicio("light", "turn_on", payload)
+    try:
+        await llamar_servicio("light", "turn_on", payload)
+    except HomeAssistantError:
+        # Si la bombilla no soporta rgb_color o brightness_pct (ej. bombilla solo blanca/on-off), reintentamos sin ellos
+        if "rgb_color" in payload or "brightness_pct" in payload:
+            fallback = {"entity_id": entity_id}
+            if "brightness_pct" in payload and "rgb_color" in payload:
+                fallback["brightness_pct"] = payload["brightness_pct"]
+                try:
+                    await llamar_servicio("light", "turn_on", fallback)
+                    return {
+                        "entity_id": entity_id,
+                        "accion": "encender",
+                        "brillo_pct": fallback.get("brightness_pct"),
+                        "color_rgb": None,
+                    }
+                except HomeAssistantError:
+                    pass
+            await llamar_servicio("light", "turn_on", {"entity_id": entity_id})
+            return {"entity_id": entity_id, "accion": "encender", "brillo_pct": None, "color_rgb": None}
+        raise
+
     return {
         "entity_id": entity_id,
         "accion": "encender",
@@ -295,7 +396,7 @@ async def controlar_luz(
     }
 
 
-async def controlar_interruptor(entity_id: str, accion: str) -> dict:
+async def controlar_interruptor(entity_id: str | list[str], accion: str) -> dict:
     accion_norm = normalizar_texto(accion)
     if accion_norm in {"apagar", "off"}:
         servicio = "turn_off"
@@ -352,7 +453,10 @@ async def controlar_todos(accion: str, dominio: str = "all") -> dict:
     dispositivos = await listar_dispositivos()
     afectados = []
     for dom in dominios:
-        ids = [d["entity_id"] for d in dispositivos if d["dominio"] == dom]
+        # Evitamos duplicar entidades de grupo si ya mandamos las individuales
+        ids = [d["entity_id"] for d in dispositivos if d["dominio"] == dom and not d.get("es_grupo")]
+        if not ids:
+            ids = [d["entity_id"] for d in dispositivos if d["dominio"] == dom]
         if ids:
             await llamar_servicio(dom, servicio, {"entity_id": ids})
             afectados.extend(ids)
@@ -368,6 +472,8 @@ def resumir_dispositivos_para_prompt(dispositivos: list[dict]) -> str:
     partes = []
     for d in dispositivos:
         extra = []
+        if d.get("es_grupo"):
+            extra.append("grupo")
         if d["dominio"] == "light" and d["estado"] == "on" and "brillo_pct" in d:
             extra.append(f"brillo {d['brillo_pct']}%")
         elif d["dominio"] == "climate":

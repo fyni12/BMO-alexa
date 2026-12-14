@@ -1,5 +1,6 @@
 # Configuración de Home Assistant para pruebas de domótica con BMO
-# Incluye dispositivos 100% virtuales (integración demo) con nombres en español.
+# Incluye dispositivos 100% virtuales (integración demo) con nombres en español
+# y grupos de luces por habitación.
 
 default_config:
 
@@ -8,7 +9,7 @@ homeassistant:
   unit_system: metric
   time_zone: Europe/Madrid
   customize:
-    # Luces virtuales (soportan encendido/apagado, brillo y color RGB)
+    # Luces virtuales (integración demo)
     light.ceiling_lights:
       friendly_name: Luz del salón
     light.bed_light:
@@ -32,3 +33,23 @@ homeassistant:
 
 # Integración oficial de dispositivos virtuales de Home Assistant
 demo:
+
+# Grupos de luces por habitación (permite controlar varias bombillas a la vez por zona)
+light:
+  - platform: group
+    name: Luces del salón
+    unique_id: grupo_luces_salon
+    entities:
+      - light.ceiling_lights
+
+  - platform: group
+    name: Luces del dormitorio
+    unique_id: grupo_luces_dormitorio
+    entities:
+      - light.bed_light
+
+  - platform: group
+    name: Luces de la cocina
+    unique_id: grupo_luces_cocina
+    entities:
+      - light.kitchen_lights

@@ -6,6 +6,7 @@ from src.models import Alarma
 from src.homeassistant import (
     HomeAssistantError,
     buscar_dispositivo,
+    buscar_dispositivos,
     controlar_clima,
     controlar_interruptor,
     controlar_luz,
@@ -313,15 +314,16 @@ async def _ejecutar_accion(accion: str, datos: dict) -> dict:
 
             try:
                 dispositivos = await listar_dispositivos()
-                luz = buscar_dispositivo(dispositivos, objetivo, dominio="light")
-                if not luz:
+                luces = buscar_dispositivos(dispositivos, objetivo, dominio="light")
+                if not luces:
                     return {
                         "accion": "controlar_luz",
                         "mensaje": f"No encontré ninguna luz llamada {objetivo}.",
                         "datos": {"dispositivo": objetivo},
                     }
+                entity_ids = luces[0]["entity_id"] if len(luces) == 1 else [l["entity_id"] for l in luces]
                 res = await controlar_luz(
-                    luz["entity_id"],
+                    entity_ids,
                     accion=accion_luz,
                     brillo_pct=brillo,
                     color=color,
@@ -329,14 +331,14 @@ async def _ejecutar_accion(accion: str, datos: dict) -> dict:
             except HomeAssistantError as e:
                 return {"accion": "error_domotica", "mensaje": str(e)}
 
-            nombre = luz["nombre"]
+            nombre = luces[0]["nombre"] if len(luces) == 1 else f"las luces de {objetivo}"
             if res["accion"] == "apagar":
                 msg = f"Listo, he apagado {nombre}."
             elif res["accion"] == "alternar":
                 msg = f"He cambiado el estado de {nombre}."
             else:
                 detalles = []
-                if color:
+                if color and res.get("color_rgb") is not None:
                     detalles.append(f"en color {color}")
                 if res.get("brillo_pct") is not None:
                     detalles.append(f"al {res['brillo_pct']} por ciento de brillo")
@@ -355,18 +357,19 @@ async def _ejecutar_accion(accion: str, datos: dict) -> dict:
 
             try:
                 dispositivos = await listar_dispositivos()
-                sw = buscar_dispositivo(dispositivos, objetivo, dominio="switch")
-                if not sw:
+                switches = buscar_dispositivos(dispositivos, objetivo, dominio="switch")
+                if not switches:
                     return {
                         "accion": "controlar_interruptor",
                         "mensaje": f"No encontré ningún enchufe o interruptor llamado {objetivo}.",
                         "datos": {"dispositivo": objetivo},
                     }
-                res = await controlar_interruptor(sw["entity_id"], accion=accion_sw)
+                entity_ids = switches[0]["entity_id"] if len(switches) == 1 else [s["entity_id"] for s in switches]
+                res = await controlar_interruptor(entity_ids, accion=accion_sw)
             except HomeAssistantError as e:
                 return {"accion": "error_domotica", "mensaje": str(e)}
 
-            nombre = sw["nombre"]
+            nombre = switches[0]["nombre"] if len(switches) == 1 else f"los enchufes de {objetivo}"
             if res["accion"] in {"apagar", "off"}:
                 msg = f"Listo, he apagado {nombre}."
             elif res["accion"] in {"alternar", "toggle"}:
