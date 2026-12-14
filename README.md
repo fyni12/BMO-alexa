@@ -88,9 +88,12 @@ Otros comandos útiles:
 
 ```bash
 # Ver logs de la API en tiempo real
-docker compose logs -f api
+docker logs -f bmo-api
 
-# Detener y eliminar contenedores
+# Consultar alarmas almacenadas en MongoDB
+docker exec -it bmo-mongo mongosh --eval "db.getSiblingDB('bmo_db').alarmas.find().pretty()"
+
+# Detener y eliminar contenedores (conservando los datos en el volumen)
 docker compose down
 ```
 
@@ -197,7 +200,7 @@ python -m src.test
 
 La **ESP32-S3** únicamente soporta redes Wi-Fi en la banda de **2.4 GHz** y los puntos de acceso creados desde smartphones suelen activar aislamiento entre clientes (*AP Isolation*), bloqueando la comunicación local hacia el servidor. Para evitar ambas limitaciones sin perder conexión a internet en el portátil, se crea una interfaz virtual Wi-Fi (`ap0`) que comparte la conexión por NAT:
 
-1. **Instalar `linux-wifi-hotspot`:**
+1. **Instalar `linux-wifi-hotspot` (solo la primera vez):**
 
 ```bash
 sudo add-apt-repository ppa:lakinduakash/lwh -y
@@ -207,10 +210,10 @@ sudo apt update && sudo apt install linux-wifi-hotspot -y
 2. **Conectar el portátil a una red Wi-Fi de 2.4 GHz** (canales `1` a `13`, ya que las tarjetas Intel usan el mismo canal de radio para el cliente y el punto de acceso virtual):
 
 ```bash
-# Comprobar redes y canales disponibles
-nmcli -f SSID,BSSID,CHAN,FREQ dev wifi list
+# Comprobar redes, bandas (24xx MHz vs 5xxx MHz) y canales disponibles
+nmcli -f IN-USE,SSID,BSSID,CHAN,FREQ dev wifi list
 
-# Conectar forzando el BSSID de 2.4 GHz si el router tiene doble banda
+# Si el portátil está en 5 GHz, fuerza la conexión al BSSID de 2.4 GHz de tu router
 nmcli dev wifi connect "NOMBRE_TU_WIFI" bssid XX:XX:XX:XX:XX:XX
 ```
 
@@ -218,10 +221,31 @@ nmcli dev wifi connect "NOMBRE_TU_WIFI" bssid XX:XX:XX:XX:XX:XX
 
 ```bash
 WIFI_IF=$(nmcli -t -f DEVICE,TYPE dev \vert{} grep ':wifi$' | cut -d: -f1 | head -n1)
-sudo create_ap --freq-band 2.4 -g 10.42.0.1 $WIFI_IF$WIFI_IF "BMO_Net" "bmo12345"
+sudo create_ap --freq-band 2.4 -g 10.42.0.1 "$WIFI_IF" "$WIFI_IF" "BMO_Net" "bmo12345"
 ```
 
-4. **Configurar `secrets.h` en el firmware de la ESP32:**
+4. **Levantar el backend y conectar la ESP32-S3:**
+
+En otra terminal (con Docker Desktop iniciado):
+
+```bash
+cd ~/BMO-alexa && docker compose up -d
+```
+
+*(Si el puerto `8000` da conflicto con el servicio Docker del sistema tras reiniciar el equipo, detenlo con `docker --context default stop $(docker --context default ps -q --filter "publish=8000")` y vuelve a ejecutar `docker compose up -d`).*
+
+5. **Apagar todo al terminar:**
+
+- Pulsa `Ctrl + C` en la terminal de `create_ap` para apagar el punto de acceso `BMO_Net`.
+- Detén los contenedores:
+
+```bash
+cd ~/BMO-alexa && docker compose down
+```
+
+- Desconecta el cable USB de la ESP32-S3.
+
+6. **Configuración de `secrets.h` en el firmware de la ESP32:**
 
 ```cpp
 #pragma once

@@ -1,3 +1,4 @@
+import array
 import io
 import wave
 import json
@@ -15,6 +16,50 @@ class AudioTranscriber:
         SetLogLevel(-1)
         self.sample_rate = sample_rate
         self.model = Model(model_path)
+
+    def _normalizar_pcm(self, pcm_data: bytes) -> bytes:
+        """
+        Normaliza el nivel de voz al ~80% del rango dinámico (16-bit) y atenúa
+        el ruido de fondo muy bajo para mejorar la precisión de Vosk.
+        """
+        if len(pcm_data) < 2:
+            return pcm_data
+
+        # Asegurar longitud par (muestras de 2 bytes)
+        if len(pcm_data) % 2 != 0:
+            pcm_data = pcm_data[:-1]
+
+        muestras = array.array("h")
+        muestras.frombytes(pcm_data)
+        if not muestras:
+            return pcm_data
+
+        pico = max(abs(min(muestras)), max(muestras))
+        # Si es silencio puro o ruido eléctrico mínimo (< 150 sobre 32768), no amplificar
+        if pico < 150:
+            return b"\x00" * len(pcm_data)
+
+        # Limitar la ganancia máxima a 8x para no disparar el ruido ambiente
+        objetivo = 26000.0  # ~80% de 32767
+        ganancia = min(objetivo / pico, 8.0)
+
+        # Solo procesar si hace falta subir o bajar significativamente el volumen
+        if 0.85 <= ganancia <= 1.15:
+            return pcm_data
+
+        umbral_ruido = int(pico * 0.04)
+        for i, m in enumerate(muestras):
+            if abs(m) < umbral_ruido:
+                muestras[i] = 0
+            else:
+                val = int(m * ganancia)
+                if val > 32767:
+                    val = 32767
+                elif val < -32768:
+                    val = -32768
+                muestras[i] = val
+
+        return muestras.tobytes()
 
     def _convert_to_pcm(self, audio_bytes: bytes) -> bytes:
         """Extrae PCM directamente si ya es WAV 16kHz mono, o usa ffmpeg para otros formatos."""
@@ -66,9 +111,12 @@ class AudioTranscriber:
             raise AudioProcessingError("El archivo de audio está vacío.")
 
         pcm_data = self._convert_to_pcm(audio_bytes)
+        pcm_data = self._normalizar_pcm(pcm_data)
 
         recognizer = KaldiRecognizer(self.model, self.sample_rate)
-        recognizer.AcceptWaveform(pcm_data)
-        result = json.loads(recognizer.FinalResult())
+        # Procesar en bloques de 4000 bytes (~125 ms) mejora la segmentación interna de Kaldi
+        for i in range(0, len(pcm_data), 4000):
+            recognizer.AcceptWaveform(pcm_data[i : i + 4000])
 
-        return result.get("text", "")
+        result = json.loads(recognizer.FinalResult())
+        return result.get("text", "").strip()
