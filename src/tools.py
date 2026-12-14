@@ -113,3 +113,154 @@ ALARMAS_TOOLS = [
         },
     },
 ]
+
+DOMOTICA_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "controlar_luz",
+            "description": (
+                "Enciende, apaga, cambia el brillo o el color de una luz inteligente de la casa "
+                "a través de Home Assistant."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "dispositivo": {
+                        "type": "string",
+                        "description": (
+                            "Nombre o entity_id de la luz (ej. 'Luz del salón', 'light.ceiling_lights', "
+                            "'cocina', 'dormitorio')."
+                        ),
+                    },
+                    "accion": {
+                        "type": "string",
+                        "enum": ["encender", "apagar", "alternar"],
+                        "description": "Acción a realizar sobre la luz. Usa 'encender' si se cambia brillo o color.",
+                    },
+                    "brillo": {
+                        "type": "integer",
+                        "description": "Nivel de brillo del 1 al 100 (opcional).",
+                    },
+                    "color": {
+                        "type": "string",
+                        "description": (
+                            "Color deseado en español (ej. 'rojo', 'azul', 'verde', 'morado', 'rosa', "
+                            "'naranja', 'blanco cálido', 'blanco frío') o código hex '#RRGGBB' (opcional)."
+                        ),
+                    },
+                },
+                "required": ["dispositivo", "accion"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "controlar_interruptor",
+            "description": (
+                "Enciende, apaga o alterna un enchufe o interruptor inteligente en Home Assistant."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "dispositivo": {
+                        "type": "string",
+                        "description": (
+                            "Nombre o entity_id del enchufe o interruptor "
+                            "(ej. 'Enchufe de la tele', 'switch.ac', 'escritorio')."
+                        ),
+                    },
+                    "accion": {
+                        "type": "string",
+                        "enum": ["encender", "apagar", "alternar"],
+                        "description": "Acción a realizar sobre el interruptor.",
+                    },
+                },
+                "required": ["dispositivo", "accion"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "controlar_clima",
+            "description": (
+                "Ajusta la temperatura objetivo o el modo (calor, frío, auto, apagado) de un "
+                "termostato o aire acondicionado en Home Assistant."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "dispositivo": {
+                        "type": "string",
+                        "description": (
+                            "Nombre o entity_id del termostato o aire acondicionado "
+                            "(ej. 'Termostato del salón', 'Aire acondicionado', 'climate.heatpump')."
+                        ),
+                    },
+                    "temperatura": {
+                        "type": "number",
+                        "description": "Temperatura objetivo en grados Celsius (ej. 22 o 21.5).",
+                    },
+                    "modo": {
+                        "type": "string",
+                        "enum": ["calor", "frio", "auto", "apagado"],
+                        "description": "Modo de climatización deseado (opcional).",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "controlar_todos_dispositivos",
+            "description": (
+                "Enciende o apaga a la vez todas las luces, todos los enchufes o todos los dispositivos "
+                "de la casa (por ejemplo: 'apaga todas las luces' o 'apaga todo')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "accion": {
+                        "type": "string",
+                        "enum": ["encender", "apagar"],
+                        "description": "Acción masiva a ejecutar.",
+                    },
+                    "tipo": {
+                        "type": "string",
+                        "enum": ["luces", "enchufes", "todos"],
+                        "description": "Grupo de dispositivos al que aplicar la acción.",
+                    },
+                },
+                "required": ["accion", "tipo"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "consultar_domotica",
+            "description": (
+                "Consulta el estado actual de uno o todos los dispositivos de domótica "
+                "(luces encendidas, enchufes, temperatura de termostatos)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "dispositivo": {
+                        "type": "string",
+                        "description": (
+                            "Nombre o entity_id de un dispositivo concreto (opcional; omitir para consultar toda la casa)."
+                        ),
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+]
+
+ALL_TOOLS = ALARMAS_TOOLS + DOMOTICA_TOOLS

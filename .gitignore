@@ -22,3 +22,7 @@ pnpm-debug.log*
 
 #otros
 /src/__pycache__
+
+# Datos runtime de Home Assistant (mantenemos solo configuration.yaml)
+homeassistant/*
+!homeassistant/configuration.yaml

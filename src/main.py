@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
 from motor.motor_asyncio import AsyncIOMotorClient
 from beanie import init_beanie
 import uvicorn
@@ -15,6 +16,7 @@ from src.transcriber import AudioTranscriber, AudioProcessingError
 from src.services import procesar_alarma, formatear_hora_hablada
 from src.models import Alarma
 from src.tts import texto_a_audio_bytes, generar_tono_alarma_pcm
+from src.homeassistant import HomeAssistantError, listar_dispositivos
 
 esp32_websocket: WebSocket | None = None
 esp32_ws_lock = asyncio.Lock()
@@ -114,6 +116,37 @@ transcriber = AudioTranscriber(
 @app.get("/health")
 def health_status():
     return {"Status": "Ok"}
+
+
+class ComandoRequest(BaseModel):
+    texto: str
+
+
+@app.post("/comando")
+async def ejecutar_comando_texto(payload: ComandoRequest):
+    """Envía un comando en texto directo a BMO (DeepSeek + MongoDB + Home Assistant) sin usar audio."""
+    texto = (payload.texto or "").strip()
+    if not texto:
+        raise HTTPException(status_code=400, detail="El campo 'texto' no puede estar vacío.")
+    try:
+        resultado = await procesar_alarma(texto)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error procesando el comando: {str(e)}")
+    return {"text": texto, **resultado}
+
+
+@app.get("/domotica/dispositivos")
+async def obtener_dispositivos_domotica():
+    """Lista los dispositivos de domótica (luces, enchufes, clima) detectados en Home Assistant."""
+    try:
+        dispositivos = await listar_dispositivos()
+    except HomeAssistantError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {
+        "conectado": True,
+        "total": len(dispositivos),
+        "dispositivos": dispositivos,
+    }
 
 
 async def procesar_audio_bytes(audio_bytes: bytes) -> dict:

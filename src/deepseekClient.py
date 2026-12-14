@@ -5,7 +5,8 @@ from zoneinfo import ZoneInfo
 import json
 import os
 from openai import AsyncOpenAI
-from src.tools import ALARMAS_TOOLS
+from src.tools import ALL_TOOLS
+from src.homeassistant import resumir_dispositivos_para_prompt
 
 _client: AsyncOpenAI | None = None
 
@@ -77,6 +78,7 @@ def _formatear_fecha_es(dt: datetime) -> str:
 async def consultar_deepseek(
     texto_usuario: str,
     alarmas_activas: list[dict] | None = None,
+    dispositivos_domotica: list[dict] | None = None,
 ) -> dict:
     ahora_dt = datetime.now(ZoneInfo("Europe/Madrid"))
     fecha_actual = _formatear_fecha_es(ahora_dt)
@@ -88,10 +90,13 @@ async def consultar_deepseek(
     else:
         resumen_alarmas = "ninguna"
 
+    resumen_domotica = resumir_dispositivos_para_prompt(dispositivos_domotica or [])
+
     system_prompt = (
         "Eres BMO, un pequeño asistente de voz simpático, cercano e inteligente que vive en España. "
         f"Fecha y hora actual en España: {fecha_actual}. "
-        f"Alarmas activas ahora mismo: {resumen_alarmas}.\n\n"
+        f"Alarmas activas ahora mismo: {resumen_alarmas}. "
+        f"Dispositivos de domótica (Home Assistant): {resumen_domotica}.\n\n"
         "CÓMO DEBES ACTUAR:\n"
         "1. COMPRENSIÓN DE VOZ: El mensaje viene transcrito desde un micrófono pequeño (ESP32), así que puede tener algún pequeño error fonético o palabras cortadas. "
         "Deduce la intención real usando el contexto de la conversación sin comentar errores de transcripción. "
@@ -102,7 +107,11 @@ async def consultar_deepseek(
         "   - Si pide cambiar la hora o el nombre de una alarma existente, usa `modificar_alarma`.\n"
         "   - Ignora invocaciones iniciales a tu nombre ('BMO', 'bimo', 'vimo', 'oye BMO') para no usarlas como etiqueta.\n"
         "   - Horarios en España (24h HH:MM): '12 y X de la mañana/mediodía' = '12:XX'; '12 y X de la noche/madrugada' = '00:XX'; de 1 a 11 de la tarde/noche suma 12h ('13:XX' a '23:XX'). Si no especifica mañana o tarde, elige la opción más lógica respecto a la hora actual.\n"
-        "3. RESPUESTAS NATURALES PARA VOZ (TTS):\n"
+        "3. CONTROL DE DOMÓTICA (HOME ASSISTANT):\n"
+        "   - Para encender, apagar o ajustar luces, enchufes, termostatos o consultar su estado, usa SIEMPRE las herramientas de domótica (`controlar_luz`, `controlar_interruptor`, `controlar_clima`, `controlar_todos_dispositivos`, `consultar_domotica`).\n"
+        "   - Usa el `entity_id` o nombre exacto que aparece en la lista de dispositivos de domótica cuando corresponda.\n"
+        "   - Si el usuario pide 'apaga todas las luces' o 'apaga todo', usa `controlar_todos_dispositivos`.\n"
+        "4. RESPUESTAS NATURALES PARA VOZ (TTS):\n"
         "   - Responde en español de España natural, amable, directo y con un toque cálido propio de BMO, pero sin pasarte de infantil.\n"
         "   - Adapta la longitud a la pregunta: normalmente 1 o 2 frases (máximo 55 palabras) para que suene ágil al hablarlo en voz alta.\n"
         "   - Escribe SOLO texto plano listo para leerse en voz alta: PROHIBIDO usar Markdown, asteriscos, guiones de lista, encabezados, paréntesis, emojis o URLs.\n"
@@ -121,7 +130,7 @@ async def consultar_deepseek(
         model="deepseek-chat",
         temperature=0.45,
         messages=mensajes,
-        tools=ALARMAS_TOOLS,
+        tools=ALL_TOOLS,
         tool_choice="auto",
         max_tokens=260,
     )

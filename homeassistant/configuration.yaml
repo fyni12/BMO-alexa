@@ -1,0 +1,34 @@
+# Configuración de Home Assistant para pruebas de domótica con BMO
+# Incluye dispositivos 100% virtuales (integración demo) con nombres en español.
+
+default_config:
+
+homeassistant:
+  name: Casa de BMO
+  unit_system: metric
+  time_zone: Europe/Madrid
+  customize:
+    # Luces virtuales (soportan encendido/apagado, brillo y color RGB)
+    light.ceiling_lights:
+      friendly_name: Luz del salón
+    light.bed_light:
+      friendly_name: Luz del dormitorio
+    light.kitchen_lights:
+      friendly_name: Luz de la cocina
+
+    # Enchufes / interruptores virtuales
+    switch.ac:
+      friendly_name: Enchufe de la tele
+    switch.decorative_lights:
+      friendly_name: Enchufe del escritorio
+
+    # Termostatos / climatización virtual
+    climate.heatpump:
+      friendly_name: Termostato del salón
+    climate.hvac:
+      friendly_name: Aire acondicionado
+    climate.ecobee:
+      friendly_name: Termostato del dormitorio
+
+# Integración oficial de dispositivos virtuales de Home Assistant
+demo:

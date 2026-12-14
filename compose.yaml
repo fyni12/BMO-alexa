@@ -13,6 +13,8 @@ services:
       - TZ=Europe/Madrid
       - WHISPER_MODEL=${WHISPER_MODEL:-base}
       - WHISPER_MODEL_DIR=/app/whisper-models
+      - HA_URL=${HA_URL:-http://homeassistant:8123}
+      - HA_TOKEN=${HA_TOKEN:-}
     depends_on:
       mongo:
         condition: service_healthy
@@ -29,6 +31,17 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    restart: unless-stopped
+
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: bmo-homeassistant
+    ports:
+      - "${HA_PORT:-8123}:8123"
+    environment:
+      - TZ=Europe/Madrid
+    volumes:
+      - ./homeassistant:/config
     restart: unless-stopped
 
 volumes:

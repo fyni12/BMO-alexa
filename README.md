@@ -274,3 +274,38 @@ Cerrar el puerto:
 ```powershell
 Remove-NetFirewallRule -DisplayName "FastAPI Docker 8000"
 ```
+
+---
+
+## Domótica con Home Assistant (sin hardware físico)
+
+El archivo `compose.yaml` incluye un contenedor de **Home Assistant** preconfigurado en `homeassistant/configuration.yaml` con la integración `demo:` y dispositivos virtuales en español (`Luz del salón`, `Luz del dormitorio`, `Luz de la cocina`, `Enchufe de la tele`, `Enchufe del escritorio`, `Termostato del salón`, `Aire acondicionado` y `Termostato del dormitorio`).
+
+### Puesta en marcha (una sola vez)
+
+1. Levanta todos los servicios:
+   ```bash
+   docker compose up -d --build
+   ```
+2. Abre Home Assistant en tu navegador: `http://localhost:8123` y completa el usuario inicial.
+3. Ve a tu perfil (esquina inferior izquierda) → pestaña **Seguridad** → **Tokens de acceso de larga duración** → **Crear token** (por ejemplo, `BMO`).
+4. Copia el token en tu archivo `.env`:
+   ```env
+   HA_URL=http://homeassistant:8123
+   HA_TOKEN=tu_token_largo_aqui
+   ```
+5. Reinicia la API para que cargue el token:
+   ```bash
+   docker compose up -d api
+   ```
+
+### Probar sin ESP32 (Swagger o `curl`)
+
+- Ver todos los dispositivos detectados: `GET http://localhost:8000/domotica/dispositivos`
+- Enviar comandos en texto directo: `POST http://localhost:8000/comando` (también disponible en `http://localhost:8000/docs`):
+  ```bash
+  curl -X POST http://localhost:8000/comando \
+    -H "Content-Type: application/json" \
+    -d '{"texto": "BMO, pon la luz del salón en rojo al 60 por ciento"}'
+  ```
+- Verás los cambios en tiempo real en el panel de Home Assistant (`http://localhost:8123`). Cuando compres bombillas reales y las añadas a Home Assistant, BMO las descubrirá automáticamente sin cambiar código.
