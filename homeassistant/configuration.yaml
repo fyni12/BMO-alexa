@@ -11,11 +11,17 @@ homeassistant:
   customize:
     # Luces virtuales (integración demo)
     light.ceiling_lights:
-      friendly_name: Luz del salón
+      friendly_name: Luz del techo del salón
+    light.living_room_rgbww_lights:
+      friendly_name: Luz RGB del salón
     light.bed_light:
       friendly_name: Luz del dormitorio
     light.kitchen_lights:
       friendly_name: Luz de la cocina
+    light.entrance_color_white_lights:
+      friendly_name: Luz de la entrada
+    light.office_rgbw_lights:
+      friendly_name: Luz del despacho
 
     # Enchufes / interruptores virtuales
     switch.ac:
@@ -41,6 +47,7 @@ light:
     unique_id: grupo_luces_salon
     entities:
       - light.ceiling_lights
+      - light.living_room_rgbww_lights
 
   - platform: group
     name: Luces del dormitorio

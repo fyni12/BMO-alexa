@@ -578,5 +578,7 @@ async def procesar_alarma(texto_usuario: str) -> dict:
             "datos": resultados,
         }
 
-    registrar_interaccion(texto_usuario, respuesta_final.get("mensaje", ""))
+    # No guardamos confirmaciones de tool-calls como texto plano en el historial conversacional:
+    # si DeepSeek ve turnos previos 'user: apaga X -> assistant: Hecho' sin tool_calls,
+    # aprende por imitación a responder 'Hecho' en texto sin invocar las herramientas.
     return respuesta_final
