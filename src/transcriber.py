@@ -27,7 +27,8 @@ _HALLUCINATION_PATTERNS = [
 _DEFAULT_INITIAL_PROMPT = (
     "BMO, pon una alarma a las ocho y media para clase. "
     "¿Qué alarmas tengo activas? Borra la alarma de las siete. "
-    "Cambia la alarma de las nueve a las diez. ¿Qué hora es?"
+    "Enciende la luz del salón. Apaga la luz de la cocina. "
+    "Apaga todas las luces. Pon el termostato a veintidós grados. ¿Qué hora es?"
 )
 
 

@@ -12,7 +12,14 @@ from src.homeassistant import (
     controlar_luz,
     controlar_todos,
     listar_dispositivos,
+    normalizar_texto,
 )
+
+_OBJETIVOS_GLOBALES = {
+    "todo", "todos", "toda", "todas", "casa", "toda la casa",
+    "luz", "luces", "la luz", "las luces", "todas las luces",
+    "enchufe", "enchufes", "los enchufes", "todos los enchufes",
+}
 
 _HORA_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 
@@ -313,6 +320,15 @@ async def _ejecutar_accion(accion: str, datos: dict) -> dict:
             color = datos.get("color")
 
             try:
+                if normalizar_texto(objetivo or "") in _OBJETIVOS_GLOBALES:
+                    res = await controlar_todos(accion=accion_luz, dominio="luces")
+                    verbo = "apagado" if res["accion"] == "turn_off" else "encendido"
+                    return {
+                        "accion": "controlar_todos_dispositivos",
+                        "mensaje": f"Hecho, he {verbo} todas las luces.",
+                        "datos": res,
+                    }
+
                 dispositivos = await listar_dispositivos()
                 luces = buscar_dispositivos(dispositivos, objetivo, dominio="light")
                 if not luces:
@@ -536,6 +552,7 @@ async def procesar_alarma(texto_usuario: str) -> dict:
         alarmas_activas=alarmas_activas,
         dispositivos_domotica=dispositivos_domotica,
     )
+    print(f"[BMO] Usuario: {texto_usuario!r} | HA devs: {len(dispositivos_domotica)} | DeepSeek: {resultado}")
 
     if resultado["tipo"] != "acciones":
         respuesta = resultado["respuesta"]
