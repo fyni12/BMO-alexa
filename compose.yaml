@@ -11,6 +11,8 @@ services:
     environment:
       - MONGO_URI=mongodb://mongo:27017/bmo_db
       - TZ=Europe/Madrid
+      - WHISPER_MODEL=${WHISPER_MODEL:-base}
+      - WHISPER_MODEL_DIR=/app/whisper-models
     depends_on:
       mongo:
         condition: service_healthy

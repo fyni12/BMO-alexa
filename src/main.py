@@ -12,7 +12,7 @@ import io
 import wave
 
 from src.transcriber import AudioTranscriber, AudioProcessingError
-from src.services import procesar_alarma
+from src.services import procesar_alarma, formatear_hora_hablada
 from src.models import Alarma
 from src.tts import texto_a_audio_bytes, generar_tono_alarma_pcm
 
@@ -58,7 +58,11 @@ async def vigilante_alarmas():
 
                 if ws is not None:
                     try:
-                        frase = f"Son las {alarma.hora}. Alarma de {alarma.etiqueta}."
+                        hora_hablada = formatear_hora_hablada(alarma.hora)
+                        if alarma.etiqueta and alarma.etiqueta.strip().lower() != "alarma":
+                            frase = f"Son {hora_hablada}. Alarma de {alarma.etiqueta}."
+                        else:
+                            frase = f"Son {hora_hablada}. Suena tu alarma."
                         async with esp32_ws_lock:
                             await ws.send_json({
                                 "accion": "sonar_alarma",
@@ -101,7 +105,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-transcriber = AudioTranscriber(model_path=os.getenv("VOSK_MODEL_PATH", "/app/model"))
+transcriber = AudioTranscriber(
+    model_size=os.getenv("WHISPER_MODEL", "base"),
+    download_root=os.getenv("WHISPER_MODEL_DIR") or None,
+)
 
 
 @app.get("/health")
@@ -110,7 +117,7 @@ def health_status():
 
 
 async def procesar_audio_bytes(audio_bytes: bytes) -> dict:
-    """Flujo compartido: Vosk (STT) -> DeepSeek + MongoDB."""
+    """Flujo compartido: faster-whisper (STT) -> DeepSeek + MongoDB."""
     text = await asyncio.to_thread(transcriber.transcribe, audio_bytes)
 
     if not text or not text.strip():

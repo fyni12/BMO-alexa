@@ -6,8 +6,8 @@ Backend del asistente de voz empotrado **BMO**, desarrollado con **FastAPI** y p
 
 ## Características principales
 
-- **Reconocimiento de voz local (STT):** Transcripción en español mediante **Vosk** (`vosk-model-small-es-0.42`) con lectura directa para WAV PCM 16 kHz mono y conversión automática con `ffmpeg` para otros formatos (MP3, M4A, OGG, WebM, etc.).
-- **Comprensión de lenguaje natural y herramientas:** Integración con **DeepSeek** (`deepseek-chat`) mediante *function calling* para conversar o ejecutar acciones sobre alarmas (`crear_alarma`, `listar_alarmas`, `borrar_alarma` individual o masiva).
+- **Reconocimiento de voz local (STT):** Transcripción en español mediante **faster-whisper** (modelo `base` en CPU con cuantización `int8`, VAD de Silero y preprocesado de audio con `ffmpeg`: filtro paso alto/bajo, reducción de ruido `afftdn` y normalización dinámica `dynaudnorm`).
+- **Comprensión de lenguaje natural, memoria y herramientas:** Integración con **DeepSeek** (`deepseek-chat`) con memoria conversacional reciente (últimos 6 turnos con expiración a 5 minutos) y *function calling* para conversar o gestionar alarmas (`crear_alarma` por hora exacta o minutos relativos, `listar_alarmas`, `modificar_alarma`, `borrar_alarma` individual o masiva).
 - **Persistencia en MongoDB:** Almacenamiento asíncrono de alarmas con **Motor** y **Beanie**.
 - **Vigilante de alarmas en segundo plano:** Comprueba cada 5 segundos las alarmas activas (zona horaria `Europe/Madrid`) y, al llegar su hora, notifica a la ESP32 conectada y reproduce una melodía chiptune estilo BMO generada con `ffmpeg`.
 - **Síntesis de voz (TTS) optimizada para altavoz pequeño:** Generación de voz con **edge-tts** (`es-ES-ElviraNeural`, tono `+18Hz`, velocidad `+5%`) procesada con filtros de `ffmpeg` (filtro paso alto, compresor, ecualizador y limitador) a PCM crudo de 24 kHz, 16-bit mono.
@@ -45,7 +45,7 @@ BMO-alexa/
 - **pydantic** / **pydantic-settings**: Validación de datos y configuración.
 - **httpx**: Cliente HTTP asíncrono.
 - **motor** / **beanie**: Driver asíncrono y ODM para MongoDB.
-- **vosk**: Motor de reconocimiento de voz offline en español.
+- **faster-whisper**: Motor de reconocimiento de voz offline en español basado en Whisper (CTranslate2).
 - **openai**: SDK utilizado para conectar con la API de DeepSeek (`https://api.deepseek.com`).
 - **edge-tts**: Síntesis de texto a voz neuronal.
 - **python-multipart**: Soporte para subida de archivos de audio en `/transcribe`.
@@ -70,7 +70,8 @@ DEEPSEEK_API_KEY=tu_api_key_de_deepseek
 | `HOST_PORT` | No | `8000` | Puerto expuesto en el host al usar Docker Compose. |
 | `HOST_IP` | No | — | IP del host (referencia para despliegue local). |
 | `MONGO_URI` | No | `mongodb://mongo:27017/bmo_db` | URI de conexión a MongoDB. En ejecución local suele ser `mongodb://localhost:27017/bmo_db`. |
-| `VOSK_MODEL_PATH` | No | `/app/model` | Ruta al modelo de Vosk. En ejecución local usa `src/model`. |
+| `WHISPER_MODEL` | No | `base` | Modelo de `faster-whisper` (`tiny`, `base`, `small`, `medium`). |
+| `WHISPER_MODEL_DIR` | No | `/app/whisper-models` | Carpeta donde se cachea/pre-descarga el modelo de Whisper. |
 
 ---
 

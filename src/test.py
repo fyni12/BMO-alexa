@@ -8,9 +8,8 @@ from src.transcriber import AudioTranscriber, AudioProcessingError
 SAMPLE_RATE = 16000
 CHANNELS = 1
 
-# Por defecto en tu clase es "/app/model" (Docker). 
-# En Windows, cambia "model" por la ruta local donde tengas descargado el modelo de Vosk.
-MODEL_PATH = os.getenv("VOSK_MODEL_PATH", "src/model")
+# Modelo de faster-whisper (ej. tiny, base, small, medium)
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
 
 
 def grabar_audio_bytes() -> bytes:
@@ -46,8 +45,8 @@ def grabar_audio_bytes() -> bytes:
 
 
 def main():
-    print(f"Cargando modelo Vosk desde '{MODEL_PATH}'...")
-    transcriber = AudioTranscriber(model_path=MODEL_PATH, sample_rate=SAMPLE_RATE)
+    print(f"Cargando modelo faster-whisper '{WHISPER_MODEL}'...")
+    transcriber = AudioTranscriber(model_size=WHISPER_MODEL, sample_rate=SAMPLE_RATE)
     print("=== Test de transcripción por micrófono ===")
 
     try:

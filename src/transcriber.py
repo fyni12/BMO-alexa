@@ -1,9 +1,11 @@
-import array
 import io
-import wave
-import json
+import os
+import re
 import subprocess
-from vosk import Model, KaldiRecognizer, SetLogLevel
+import threading
+import wave
+import numpy as np
+from faster_whisper import WhisperModel
 
 
 class AudioProcessingError(Exception):
@@ -11,112 +13,173 @@ class AudioProcessingError(Exception):
     pass
 
 
+# Frases típicas que Whisper alucina sobre ruido de fondo o silencios en español
+_HALLUCINATION_PATTERNS = [
+    re.compile(r"^subt[ií]tulos\s+realizados\s+por.*$", re.IGNORECASE),
+    re.compile(r"^gracias\s+por\s+ver.*$", re.IGNORECASE),
+    re.compile(r"^[¡!]?\s*suscr[ií]bete.*$", re.IGNORECASE),
+    re.compile(r"^amara\.org.*$", re.IGNORECASE),
+    re.compile(r"^[\[\(]?\s*(m[uú]sica|aplausos|silencio|risas)\s*[\]\)]?\.?$", re.IGNORECASE),
+    re.compile(r"^[.,!?\s…-]+$"),
+]
+
+# Prompt inicial para guiar a Whisper hacia español de España y el dominio de BMO
+_DEFAULT_INITIAL_PROMPT = (
+    "BMO, pon una alarma a las ocho y media para clase. "
+    "¿Qué alarmas tengo activas? Borra la alarma de las siete. "
+    "Cambia la alarma de las nueve a las diez. ¿Qué hora es?"
+)
+
+
+def _es_alucinacion(texto: str) -> bool:
+    limpio = texto.strip()
+    if not limpio:
+        return True
+    return any(p.match(limpio) for p in _HALLUCINATION_PATTERNS)
+
+
 class AudioTranscriber:
-    def __init__(self, model_path: str = "/app/model", sample_rate: int = 16000):
-        SetLogLevel(-1)
+    def __init__(
+        self,
+        model_size: str | None = None,
+        sample_rate: int = 16000,
+        compute_type: str | None = None,
+        download_root: str | None = None,
+        beam_size: int | None = None,
+    ):
         self.sample_rate = sample_rate
-        self.model = Model(model_path)
+        self.model_size = model_size or os.getenv("WHISPER_MODEL", "base")
+        self.compute_type = compute_type or os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+        self.download_root = download_root or os.getenv("WHISPER_MODEL_DIR") or None
+        self.beam_size = beam_size or int(os.getenv("WHISPER_BEAM_SIZE", "3"))
+        self.cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", "0"))
+        self._lock = threading.Lock()
 
-    def _normalizar_pcm(self, pcm_data: bytes) -> bytes:
+        self.model = WhisperModel(
+            self.model_size,
+            device="cpu",
+            compute_type=self.compute_type,
+            cpu_threads=self.cpu_threads,
+            download_root=self.download_root,
+        )
+
+    def _es_wav_silencio(self, audio_bytes: bytes) -> bool:
+        """Detección rápida de silencio en WAV 16kHz 16-bit mono (ruta ESP32)."""
+        if audio_bytes[:4] != b"RIFF" or audio_bytes[8:12] != b"WAVE":
+            return False
+        try:
+            with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                if (
+                    wf.getnchannels() == 1
+                    and wf.getsampwidth() == 2
+                    and wf.getframerate() == self.sample_rate
+                ):
+                    frames = wf.readframes(wf.getnframes())
+                    if len(frames) < int(self.sample_rate * 0.15) * 2:
+                        return True
+                    muestras = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
+                    # Eliminar posible DC offset de micrófonos I2S antes de medir energía
+                    muestras -= np.mean(muestras)
+                    rms = float(np.sqrt(np.mean(muestras * muestras)))
+                    return rms < 90.0
+        except wave.Error:
+            return False
+        return False
+
+    def _preprocess_to_float32(self, audio_bytes: bytes) -> np.ndarray:
         """
-        Normaliza el nivel de voz al ~80% del rango dinámico (16-bit) y atenúa
-        el ruido de fondo muy bajo para mejorar la precisión de Vosk.
+        Decodifica cualquier formato de audio a 16kHz mono float32 aplicando
+        limpieza vocal para micrófonos pequeños (ESP32 I2S):
+        - highpass 85Hz: elimina DC offset y golpes/zumbidos graves
+        - lowpass 7500Hz: elimina ruido de alta frecuencia
+        - afftdn: reducción suave de ruido estacionario sin dañar consonantes
+        - dynaudnorm: normalización dinámica con ganancia máxima controlada
         """
-        if len(pcm_data) < 2:
-            return pcm_data
-
-        # Asegurar longitud par (muestras de 2 bytes)
-        if len(pcm_data) % 2 != 0:
-            pcm_data = pcm_data[:-1]
-
-        muestras = array.array("h")
-        muestras.frombytes(pcm_data)
-        if not muestras:
-            return pcm_data
-
-        pico = max(abs(min(muestras)), max(muestras))
-        # Si es silencio puro o ruido eléctrico mínimo (< 150 sobre 32768), no amplificar
-        if pico < 150:
-            return b"\x00" * len(pcm_data)
-
-        # Limitar la ganancia máxima a 8x para no disparar el ruido ambiente
-        objetivo = 26000.0  # ~80% de 32767
-        ganancia = min(objetivo / pico, 8.0)
-
-        # Solo procesar si hace falta subir o bajar significativamente el volumen
-        if 0.85 <= ganancia <= 1.15:
-            return pcm_data
-
-        umbral_ruido = int(pico * 0.04)
-        for i, m in enumerate(muestras):
-            if abs(m) < umbral_ruido:
-                muestras[i] = 0
-            else:
-                val = int(m * ganancia)
-                if val > 32767:
-                    val = 32767
-                elif val < -32768:
-                    val = -32768
-                muestras[i] = val
-
-        return muestras.tobytes()
-
-    def _convert_to_pcm(self, audio_bytes: bytes) -> bytes:
-        """Extrae PCM directamente si ya es WAV 16kHz mono, o usa ffmpeg para otros formatos."""
-        # Fast-path nativo sin ffmpeg para archivos WAV 16kHz 16-bit mono
-        if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
-            try:
-                with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
-                    if (
-                        wf.getnchannels() == 1
-                        and wf.getsampwidth() == 2
-                        and wf.getframerate() == self.sample_rate
-                    ):
-                        return wf.readframes(wf.getnframes())
-            except wave.Error:
-                pass
-
-        # Fallback con ffmpeg para mp3, m4a, ogg, webm, etc.
+        filtros = (
+            "highpass=f=85,"
+            "lowpass=f=7500,"
+            "afftdn=nf=-25,"
+            "dynaudnorm=f=150:g=15:p=0.9:m=6"
+        )
         try:
             process = subprocess.Popen(
                 [
                     "ffmpeg",
-                    "-loglevel", "quiet",
+                    "-loglevel", "error",
                     "-i", "pipe:0",
+                    "-af", filtros,
                     "-ar", str(self.sample_rate),
                     "-ac", "1",
-                    "-f", "s16le",
+                    "-f", "f32le",
                     "pipe:1",
                 ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-            pcm_data, _ = process.communicate(input=audio_bytes, timeout=30)
+            pcm_bytes, _ = process.communicate(input=audio_bytes, timeout=30)
         except subprocess.TimeoutExpired:
             process.kill()
             process.communicate()
             raise AudioProcessingError("Tiempo de espera agotado convirtiendo el audio con ffmpeg.")
         except FileNotFoundError:
-            raise AudioProcessingError("ffmpeg no está instalado y el audio no es WAV 16kHz mono.")
+            raise AudioProcessingError("ffmpeg no está instalado y es necesario para procesar el audio.")
 
-        if process.returncode != 0 or not pcm_data:
+        if process.returncode != 0 or not pcm_bytes:
             raise AudioProcessingError("No se pudo procesar el formato de audio recibido.")
 
-        return pcm_data
+        # Asegurar múltiplo de 4 bytes (float32)
+        sobrante = len(pcm_bytes) % 4
+        if sobrante:
+            pcm_bytes = pcm_bytes[:-sobrante]
+
+        return np.frombuffer(pcm_bytes, dtype=np.float32).copy()
 
     def transcribe(self, audio_bytes: bytes) -> str:
         """Recibe bytes de audio y devuelve el texto transcrito en español."""
         if not audio_bytes:
             raise AudioProcessingError("El archivo de audio está vacío.")
 
-        pcm_data = self._convert_to_pcm(audio_bytes)
-        pcm_data = self._normalizar_pcm(pcm_data)
+        if self._es_wav_silencio(audio_bytes):
+            return ""
 
-        recognizer = KaldiRecognizer(self.model, self.sample_rate)
-        # Procesar en bloques de 4000 bytes (~125 ms) mejora la segmentación interna de Kaldi
-        for i in range(0, len(pcm_data), 4000):
-            recognizer.AcceptWaveform(pcm_data[i : i + 4000])
+        audio_f32 = self._preprocess_to_float32(audio_bytes)
+        if audio_f32.size < int(self.sample_rate * 0.15):
+            return ""
 
-        result = json.loads(recognizer.FinalResult())
-        return result.get("text", "").strip()
+        rms = float(np.sqrt(np.mean(audio_f32 * audio_f32)))
+        if rms < 0.003:
+            return ""
+
+        with self._lock:
+            segments, _info = self.model.transcribe(
+                audio_f32,
+                language="es",
+                task="transcribe",
+                beam_size=self.beam_size,
+                best_of=self.beam_size,
+                temperature=0.0,
+                vad_filter=True,
+                vad_parameters={
+                    "min_silence_duration_ms": 400,
+                    "speech_pad_ms": 250,
+                    "threshold": 0.45,
+                },
+                condition_on_previous_text=False,
+                no_speech_threshold=0.6,
+                initial_prompt=_DEFAULT_INITIAL_PROMPT,
+            )
+
+            partes: list[str] = []
+            for seg in segments:
+                # Descartar segmentos con muy baja probabilidad de voz real
+                if seg.no_speech_prob > 0.75 and seg.avg_logprob < -1.0:
+                    continue
+                texto_seg = seg.text.strip()
+                if texto_seg and not _es_alucinacion(texto_seg):
+                    partes.append(texto_seg)
+
+        texto_final = " ".join(partes).strip()
+        if _es_alucinacion(texto_final):
+            return ""
+        return texto_final

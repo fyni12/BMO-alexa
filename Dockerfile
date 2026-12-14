@@ -1,26 +1,26 @@
 FROM python:3.12-slim
 
+ARG WHISPER_MODEL=base
+
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ENV WHISPER_MODEL=${WHISPER_MODEL}
+ENV WHISPER_MODEL_DIR=/app/whisper-models
+ENV WHISPER_COMPUTE_TYPE=int8
 
 WORKDIR /app
 
-# Instalamos wget, unzip, ffmpeg y tzdata (necesario para ZoneInfo Europe/Madrid y audio)
+# Instalamos ffmpeg y tzdata (necesario para ZoneInfo Europe/Madrid y audio)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget \
-    unzip \
     ffmpeg \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-# Descargamos y descomprimimos el modelo ligero de Vosk en español (~40 MB)
-RUN wget -q https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip \
-    && unzip -q vosk-model-small-es-0.42.zip \
-    && mv vosk-model-small-es-0.42 /app/model \
-    && rm vosk-model-small-es-0.42.zip
-
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade -r requirements.txt
+
+# Pre-descargamos el modelo de faster-whisper en la imagen para arranque instantáneo y uso offline
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL}', device='cpu', compute_type='int8', download_root='/app/whisper-models')"
 
 COPY ./src ./src
 

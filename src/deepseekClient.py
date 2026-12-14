@@ -1,4 +1,6 @@
-from datetime import datetime, timedelta
+from collections import deque
+from datetime import datetime
+from time import monotonic
 from zoneinfo import ZoneInfo
 import json
 import os
@@ -6,6 +8,50 @@ from openai import AsyncOpenAI
 from src.tools import ALARMAS_TOOLS
 
 _client: AsyncOpenAI | None = None
+
+_DIAS_SEMANA = (
+    "lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo",
+)
+_MESES = (
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+)
+
+# Memoria conversacional reciente (últimos turnos con expiración por inactividad)
+_MAX_TURNOS_HISTORIAL = 6
+_TTL_HISTORIAL_SEG = 300.0  # 5 minutos
+_historial: deque[dict[str, str]] = deque(maxlen=_MAX_TURNOS_HISTORIAL * 2)
+_ultimo_turno_ts: float = 0.0
+
+
+def _obtener_historial() -> list[dict[str, str]]:
+    global _ultimo_turno_ts
+    if not _historial:
+        return []
+    if monotonic() - _ultimo_turno_ts > _TTL_HISTORIAL_SEG:
+        _historial.clear()
+        return []
+    return list(_historial)
+
+
+def registrar_interaccion(texto_usuario: str, respuesta_bmo: str) -> None:
+    """Guarda un turno completado para mantener contexto en preguntas de seguimiento."""
+    global _ultimo_turno_ts
+    u = (texto_usuario or "").strip()
+    a = (respuesta_bmo or "").strip()
+    if not u or not a:
+        return
+    if monotonic() - _ultimo_turno_ts > _TTL_HISTORIAL_SEG:
+        _historial.clear()
+    _historial.append({"role": "user", "content": u})
+    _historial.append({"role": "assistant", "content": a})
+    _ultimo_turno_ts = monotonic()
+
+
+def limpiar_historial() -> None:
+    global _ultimo_turno_ts
+    _historial.clear()
+    _ultimo_turno_ts = 0.0
 
 
 def _get_client() -> AsyncOpenAI:
@@ -22,37 +68,62 @@ def _get_client() -> AsyncOpenAI:
     return _client
 
 
-async def consultar_deepseek(texto_usuario: str) -> dict:
+def _formatear_fecha_es(dt: datetime) -> str:
+    dia_semana = _DIAS_SEMANA[dt.weekday()]
+    mes = _MESES[dt.month - 1]
+    return f"{dia_semana}, {dt.day} de {mes} de {dt.year}, {dt.strftime('%H:%M')}"
+
+
+async def consultar_deepseek(
+    texto_usuario: str,
+    alarmas_activas: list[dict] | None = None,
+) -> dict:
     ahora_dt = datetime.now(ZoneInfo("Europe/Madrid"))
-    ahora = ahora_dt.strftime("%Y-%m-%d %H:%M")
-    en_1_min = (ahora_dt + timedelta(minutes=1)).strftime("%H:%M")
-    en_5_min = (ahora_dt + timedelta(minutes=5)).strftime("%H:%M")
+    fecha_actual = _formatear_fecha_es(ahora_dt)
+
+    if alarmas_activas:
+        resumen_alarmas = ", ".join(
+            f"{a['hora']} ({a['etiqueta']})" for a in alarmas_activas
+        )
+    else:
+        resumen_alarmas = "ninguna"
+
+    system_prompt = (
+        "Eres BMO, un pequeño asistente de voz simpático, cercano e inteligente que vive en España. "
+        f"Fecha y hora actual en España: {fecha_actual}. "
+        f"Alarmas activas ahora mismo: {resumen_alarmas}.\n\n"
+        "CÓMO DEBES ACTUAR:\n"
+        "1. COMPRENSIÓN DE VOZ: El mensaje viene transcrito desde un micrófono pequeño (ESP32), así que puede tener algún pequeño error fonético o palabras cortadas. "
+        "Deduce la intención real usando el contexto de la conversación sin comentar errores de transcripción. "
+        "Solo pide que lo repita si es totalmente imposible entender qué quiere.\n"
+        "2. GESTIÓN DE ALARMAS Y TEMPORIZADORES:\n"
+        "   - Para crear, consultar, modificar o borrar alarmas/avisos/temporizadores, usa SIEMPRE las herramientas disponibles (`crear_alarma`, `listar_alarmas`, `modificar_alarma`, `borrar_alarma`).\n"
+        "   - Si el usuario pide una alarma relativa (por ejemplo, 'en 10 minutos', 'en media hora', 'temporizador de 3 minutos'), usa el parámetro `en_minutos` de `crear_alarma` en vez de calcular tú la hora.\n"
+        "   - Si pide cambiar la hora o el nombre de una alarma existente, usa `modificar_alarma`.\n"
+        "   - Ignora invocaciones iniciales a tu nombre ('BMO', 'bimo', 'vimo', 'oye BMO') para no usarlas como etiqueta.\n"
+        "   - Horarios en España (24h HH:MM): '12 y X de la mañana/mediodía' = '12:XX'; '12 y X de la noche/madrugada' = '00:XX'; de 1 a 11 de la tarde/noche suma 12h ('13:XX' a '23:XX'). Si no especifica mañana o tarde, elige la opción más lógica respecto a la hora actual.\n"
+        "3. RESPUESTAS NATURALES PARA VOZ (TTS):\n"
+        "   - Responde en español de España natural, amable, directo y con un toque cálido propio de BMO, pero sin pasarte de infantil.\n"
+        "   - Adapta la longitud a la pregunta: normalmente 1 o 2 frases (máximo 55 palabras) para que suene ágil al hablarlo en voz alta.\n"
+        "   - Escribe SOLO texto plano listo para leerse en voz alta: PROHIBIDO usar Markdown, asteriscos, guiones de lista, encabezados, paréntesis, emojis o URLs.\n"
+        "   - Responde con tu conocimiento a cualquier pregunta general (ciencia, historia, cultura, cocina, curiosidades, consejos, matemáticas, hora/fecha actual). "
+        "Solo indica brevemente que no tienes acceso en tiempo real si preguntan por datos en directo de hoy como el tiempo meteorológico actual, noticias de última hora o resultados deportivos de hoy."
+    )
+
+    mensajes = [
+        {"role": "system", "content": system_prompt},
+        *_obtener_historial(),
+        {"role": "user", "content": texto_usuario},
+    ]
 
     client = _get_client()
     response = await client.chat.completions.create(
         model="deepseek-chat",
-        temperature=0.3,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "Eres BMO, un asistente de voz inteligente en España. "
-                    f"Fecha y hora actual: {ahora} (dentro de 1 min: {en_1_min}, dentro de 5 min: {en_5_min}).\n\n"
-                    "PROCESO DE COMPRENSIÓN (OBLIGATORIO ANTES DE RESPONDER):\n"
-                    "1. RECONSTRUCCIÓN FONÉTICA: El texto del usuario proviene de un micrófono con reconocimiento de voz offline (Vosk) y suele contener palabras mal transcritas por similitud acústica, cortes o ruido. Antes de contestar, reconstruye mentalmente la frase real más probable en español de España (por ejemplo, homófonos, números romanos/ordinales confundidos, nombres propios deformados o palabras partidas).\n"
-                    "2. DETECCIÓN DE INTENCIÓN:\n"
-                    "   - Si la intención reconstruida es programar, consultar o eliminar una alarma/aviso/temporizador, ejecuta OBLIGATORIAMENTE la herramienta correspondiente. Nunca respondas sobre alarmas sin llamar a la herramienta.\n"
-                    "   - Si la petición es totalmente ininteligible o demasiado corta para deducir qué quiere (ej. solo una palabra suelta sin contexto), pide amablemente que lo repita en una frase corta.\n"
-                    "   - Para cualquier otra consulta (historia, ciencia, definiciones, consejos, charla), responde directamente con tu conocimiento. No menciones errores de transcripción ni digas que no tienes acceso a internet salvo que pidan datos en vivo de hoy (clima actual, resultados deportivos de hoy, noticias de última hora).\n"
-                    "3. FORMATO DE SALIDA (TTS): Responde SIEMPRE en español natural, directo y en menos de 45 palabras. Prohibido usar Markdown, asteriscos, listas, paréntesis o emojis.\n"
-                    "4. REGLAS DE HORARIO (24h HH:MM): Ignora invocaciones iniciales deformadas de tu nombre ('BMO', 'vimos', 'vino', 'primo', 'bimo') para no usarlas como etiqueta. '12 y X de la mañana/mediodía' = '12:XX'; '12 y X de la noche/madrugada' = '00:XX'; de 1 a 11 de la tarde/noche suma 12h ('13:XX' a '23:XX')."
-                ),
-            },
-            {"role": "user", "content": texto_usuario},
-        ],
+        temperature=0.45,
+        messages=mensajes,
         tools=ALARMAS_TOOLS,
         tool_choice="auto",
-        max_tokens=200,
+        max_tokens=260,
     )
 
     mensaje = response.choices[0].message

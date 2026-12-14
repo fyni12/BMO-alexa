@@ -1,5 +1,6 @@
 import asyncio
 import io
+import re
 import subprocess
 import edge_tts
 
@@ -7,6 +8,30 @@ import edge_tts
 VOZ_BMO = "es-ES-ElviraNeural"
 PITCH_BMO = "+18Hz"
 RATE_BMO = "+5%"
+
+_URL_RE = re.compile(r"https?://\S+")
+_MARKDOWN_RE = re.compile(r"[*_`#~>|]+")
+_BULLET_RE = re.compile(r"(?m)^\s*[-•]\s+")
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002700-\U000027BF"
+    "\U00002600-\U000026FF"
+    "]+",
+    flags=re.UNICODE,
+)
+_ESPACIOS_RE = re.compile(r"\s+")
+
+
+def limpiar_texto_tts(texto: str) -> str:
+    """Limpia Markdown, emojis y símbolos que suenan mal al sintetizar voz."""
+    limpio = _URL_RE.sub("", texto)
+    limpio = _BULLET_RE.sub("", limpio)
+    limpio = _MARKDOWN_RE.sub("", limpio)
+    limpio = _EMOJI_RE.sub("", limpio)
+    limpio = limpio.replace("\n", ". ")
+    limpio = _ESPACIOS_RE.sub(" ", limpio).strip()
+    return limpio
 
 
 async def _descargar_tts_mp3(texto: str) -> bytes:
@@ -29,10 +54,11 @@ async def texto_a_audio_bytes(texto: str) -> bytes:
     Convierte una frase de texto en bytes de audio PCM crudo (16-bit signed LE,
     mono, 24kHz) ecualizado y comprimido para altavoces pequeños con ffmpeg.
     """
-    if not texto or not texto.strip():
+    texto_limpio = limpiar_texto_tts(texto or "")
+    if not texto_limpio:
         return b""
 
-    mp3_bytes = await asyncio.wait_for(_descargar_tts_mp3(texto), timeout=20.0)
+    mp3_bytes = await asyncio.wait_for(_descargar_tts_mp3(texto_limpio), timeout=20.0)
     if not mp3_bytes:
         return b""
 
